@@ -1,0 +1,147 @@
+"""v1 figures and tables from results/v1/summary.json (+ deploy.json, lock.json, test caches).
+Run from root after score-test (and deploy): python -m experiments.v1_figures
+Writes PNGs and a Markdown results table to results/v1/figures/. No new scoring decisions.
+Palette: reference categorical slots 1-2 (blue = GLC EGTEA anchor T, orange = GLC Ego4D anchor E).
+"""
+import numpy as np
+import torch
+
+from experiments import v1_common as c
+
+OUT = c.ROOT / 'figures'
+COLOR = {'T': '#257de0', 'E': '#f47230'}
+INK, INK2, GRID = '#191919', '#666666', '#e6e6e6'
+NAME = {'T': 'GLC (EGTEA-trained)', 'E': 'GLC (Ego4D-trained, transfer)'}
+
+
+def _plt():
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    plt.rcParams.update({'font.size': 10, 'axes.edgecolor': INK2, 'axes.labelcolor': INK, 'xtick.color': INK2, 'ytick.color': INK2,
+                         'axes.spines.top': False, 'axes.spines.right': False, 'axes.grid': True, 'grid.color': GRID,
+                         'grid.linewidth': .8, 'axes.axisbelow': True, 'legend.frameon': False, 'savefig.dpi': 200})
+    return plt
+
+
+def data_efficiency(plt, s):
+    fig, ax = plt.subplots(figsize=(6, 3.6))
+    for a in c.ANCHORS:
+        ks = sorted({int(n.split(':')[2][1:]) for n in s['rows'] if n.startswith(f'eff:{a}:')})
+        vals = {k: [100 * r['adaptive_f1'] for n, r in s['rows'].items() if n.startswith(f'eff:{a}:k{k}:')] for k in ks}
+        mean = [np.mean(vals[k]) for k in ks]
+        ax.fill_between(ks, [min(vals[k]) for k in ks], [max(vals[k]) for k in ks], color=COLOR[a], alpha=.15, linewidth=0)
+        ax.plot(ks, mean, color=COLOR[a], lw=2, marker='o', ms=6, label=NAME[a])
+        base = 100 * s['rows'][a]['adaptive_f1']
+        ax.axhline(base, color=COLOR[a], lw=1, ls='--')
+        ax.annotate(f'{a} alone {base:.1f}', (ks[-1], base), xytext=(4, -10), textcoords='offset points', color=INK2, fontsize=8)
+        ax.annotate(f'{mean[-1]:.1f}', (ks[-1], mean[-1]), xytext=(6, 2), textcoords='offset points', color=INK, fontsize=9)
+    ax.set_xticks([1, 2, 4, 6]); ax.set_xlabel('Training subjects used to fit the fusion (slice B)')
+    ax.set_ylabel('Test F1 (%)'); ax.set_title('Fitting-data efficiency (band: range over subject subsets)', color=INK, fontsize=10, loc='left')
+    ax.legend(loc='lower right', fontsize=8); fig.tight_layout(); fig.savefig(OUT / 'data_efficiency.png'); plt.close(fig)
+
+
+def subsets(plt, s):
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.4))
+    for ax, a in zip(axes, c.ANCHORS):
+        names = [n for n in s['rows'] if n.startswith(f'subset:{a}+')]
+        base = s['rows'][a]['adaptive_f1']
+        gains = sorted(((100 * (s['rows'][n]['adaptive_f1'] - base), n.split(':', 1)[1]) for n in names))
+        ax.barh(range(len(gains)), [g for g, _ in gains], color=COLOR[a], height=.6)
+        ax.set_yticks(range(len(gains))); ax.set_yticklabels([n for _, n in gains], fontsize=8)
+        for i, (g, _) in enumerate(gains):   # labels sit right of the bar end or of zero, never over the category names
+            ax.annotate(f'{g:+.2f}', (max(g, 0), i), xytext=(3, 0), textcoords='offset points', ha='left', va='center', fontsize=8, color=INK)
+        ax.margins(x=.25); ax.xaxis.set_major_locator(plt.MaxNLocator(5))
+        ax.axvline(0, color=INK2, lw=1); ax.set_xlabel(f'Test F1 gain over {a} alone (pp)')
+        ax.set_title(NAME[a], color=INK, fontsize=10, loc='left'); ax.grid(axis='y', visible=False)
+    fig.suptitle('Which cues matter (weights refit on slice B for each subset)', x=.01, ha='left', color=INK, fontsize=10)
+    fig.tight_layout(); fig.savefig(OUT / 'subset_ablation.png'); plt.close(fig)
+
+
+def robustness(plt, s):
+    if not s.get('robustness'):
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.2))
+    for ax, a in zip(axes, c.ANCHORS):
+        names = [n for n in s['robustness'] if n == a or n.startswith(a + '_') or n.startswith(a + '+')]
+        drops = [s['robustness'][n]['drop_pp'] for n in names]
+        ax.barh(range(len(names)), drops, color=COLOR[a], height=.6)
+        ax.set_yticks(range(len(names))); ax.set_yticklabels(names, fontsize=8)
+        for i, d in enumerate(drops):
+            ax.annotate(f'{d:.2f}', (max(d, 0), i), xytext=(3, 0), textcoords='offset points', va='center', fontsize=8, color=INK)
+        ax.margins(x=.25); ax.xaxis.set_major_locator(plt.MaxNLocator(5)); ax.axvline(0, color=INK2, lw=1)
+        ax.set_xlabel('F1 drop on degraded test video (pp; lower is more robust)'); ax.set_title(NAME[a], color=INK, fontsize=10, loc='left')
+        ax.grid(axis='y', visible=False)
+    fig.tight_layout(); fig.savefig(OUT / 'robustness.png'); plt.close(fig)
+
+
+def cost(plt, s, dep):
+    if not dep:
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), sharey=True)
+    row = {'T': 'T', 'T_final': 'T_final', 'E_final': 'E_final'}
+    for key, e in dep['configs'].items():
+        name, fmt = key.split(':'); a = 'E' if name.startswith('E') else 'T'
+        f1 = 100 * s['rows'][row[name]]['adaptive_f1'] + (e.get('subset_delta_fixed_pp', 0.) if fmt == 'fp16' else 0.)
+        for ax, x in zip(axes, (e['model_ms_mean'], e['total_file_mib'])):
+            ax.scatter([x], [f1], s=60, color=COLOR[a] if fmt == 'fp16' else 'white', edgecolor=COLOR[a], linewidth=2, zorder=3)
+            ax.annotate(f'{name} {fmt}', (x, f1), xytext=(6, 4), textcoords='offset points', fontsize=8, color=INK)
+    axes[0].set_xlabel('GPU time per clip, 8 frames (ms)'); axes[1].set_xlabel('Serialized weights (MiB)'); axes[0].set_ylabel('Test F1 (%)')
+    fig.suptitle('Accuracy vs deployment cost (hollow = FP32 weights + AMP, filled = FP16 weights; FP16 F1 = AMP F1 + subset delta)',
+                 x=.01, ha='left', color=INK, fontsize=9)
+    fig.tight_layout(); fig.savefig(OUT / 'f1_vs_cost.png'); plt.close(fig)
+
+
+def qualitative(plt, lock, n_each=4):
+    from datasets.egtea_v1 import EGTEAProtocol
+    from experiments import v1_fusion as fu
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    data = fu.SetData('test_clean'); P, _ = c.p_map_for('test'); comp = data.components('T', P)
+    base, fin = fu.spec_maps(lock['anchor_alone']['T'], comp, device), fu.spec_maps(lock['final']['T'], comp, device)
+    j = fu.th_index(lock['final']['T']['threshold'])
+    f = lambda m: (lambda pr: (2 * pr[:, j, 0] * pr[:, j, 1] / (pr[:, j, 0] + pr[:, j, 1] + c.EPS)).numpy())(fu.frame_pr(m, data, device)[0])
+    gain = f(fin) - f(base); order = np.argsort(gain); picks = list(order[::-1][:n_each]) + list(order[:n_each])
+    ds = EGTEAProtocol(c.split_rows('test'))
+    fig, axes = plt.subplots(len(picks), 3, figsize=(6.6, 2.2 * len(picks)))
+    for r, k in enumerate(picks):
+        clip, pos = int(data.flat[k] // 8), int(data.flat[k] % 8); sample = ds[clip]
+        img = sample['frames'][sample['scored'][pos]].permute(1, 2, 0).numpy(); xy = data.xy[k].numpy() * 256
+        for col, (title, m) in enumerate((('frame + gaze', None), ('GLC alone', base[k]), ('ensemble', fin[k]))):
+            ax = axes[r, col]; ax.imshow(img); ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
+            if m is not None:
+                ax.imshow(torch.nn.functional.interpolate(m[None, None], (256, 256), mode='bilinear')[0, 0].numpy(), cmap='Blues', alpha=.6)
+            ax.plot(*xy, marker='+', ms=12, mew=2, color='#f47230')
+            if r == 0:
+                ax.set_title(title, fontsize=9, color=INK)
+        axes[r, 0].set_ylabel(f'{"gain" if r < n_each else "loss"} {gain[k]:+.2f}', fontsize=8, color=INK2)
+    fig.tight_layout(); fig.savefig(OUT / 'qualitative_T.png'); plt.close(fig)
+
+
+def table(s, dep):
+    lines = ['| Method | F1 % | Precision % | Recall % | Note |', '|---|---:|---:|---:|---|']
+    for r in s['literature']:
+        p = f'{r["precision"]:.2f}' if 'precision' in r else ''; rc = f'{r["recall"]:.2f}' if 'recall' in r else ''
+        lines.append(f'| {r["method"]} | {r["f1"]:.2f} | {p} | {rc} | {r["note"]} |')
+    lines += ['', '| Comparison | Δ F1 (pp) | 95% CI | Holm p |', '|---|---:|---|---:|']
+    for x in s['comparisons']:
+        lines.append(f'| {x["candidate"]} vs {x["comparator"]} | {x["delta_pp"]:+.3f} | [{x["ci95_pp"][0]:+.3f}, {x["ci95_pp"][1]:+.3f}] | {x["p_holm"]:.4f} |')
+    lines += ['', '| Learned fusion (test F1 %, mean ± SD over 3 seeds) | value |', '|---|---:|']
+    for k, v in s['learned_summary'].items():
+        lines.append(f'| {k} | {100 * v["mean"]:.3f} ± {100 * v["sd"]:.3f} |')
+    if dep:
+        lines += ['', '| Deployment config | files MiB | params M | peak alloc MiB | device MiB | GPU ms/clip | E2E ms/clip |', '|---|---:|---:|---:|---:|---:|---:|']
+        for k, e in dep['configs'].items():
+            lines.append(f'| {k} | {e["total_file_mib"]:.1f} | {e["parameters"] / 1e6:.1f} | {e["peak_allocated_mib"]:.0f} | {e["device_used_peak_mib"]:.0f} | {e["model_ms_mean"]:.0f} | {e["e2e_ms_mean"]:.0f} |')
+    (OUT / 'results_tables.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def main():
+    s = c.read(c.ROOT / 'summary.json'); lock = c.read(c.LOCK)
+    dep = c.read(c.ROOT / 'deploy' / 'deploy.json') if (c.ROOT / 'deploy' / 'deploy.json').is_file() else None
+    OUT.mkdir(parents=True, exist_ok=True); plt = _plt()
+    data_efficiency(plt, s); subsets(plt, s); robustness(plt, s); cost(plt, s, dep); table(s, dep); qualitative(plt, lock)
+    print(f'PASS: figures and tables in {OUT}', flush=True)
+
+
+if __name__ == '__main__':
+    main()
