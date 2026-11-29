@@ -1,5 +1,5 @@
 # Egocentric Gaze Estimation with Plug-in Cues (v1)
-Last updated: 2026-11-29 | Documentation set r79 (local; supersedes VM r73–r75 by user decision)
+Last updated: 2026-11-29 | Documentation set r82 (local; supersedes VM r73–r75 by user decision)
 
 ## In one paragraph
 We take a pretrained egocentric gaze model and improve it **without retraining it**, by combining its gaze map with three cheap extra "cues": video saliency, semantic image features, and a prior of where people usually look. We test this on two base models: **GLC** trained on EGTEA (in-domain), and **GLC trained on Ego4D** applied to EGTEA (cross-dataset transfer). Everything is evaluated on the official EGTEA Gaze+ test set with GLC's own evaluation protocol, so the numbers are comparable with the literature.
@@ -8,8 +8,10 @@ We take a pretrained egocentric gaze model and improve it **without retraining i
 
 | | Model alone | + cues, main result | + cues, second headline (test-CV, see Glossary) |
 |---|---:|---:|---:|
-| GLC (EGTEA-trained) | 45.27 | **45.85** (+0.55 pp, 95% CI [+0.36, +0.86]) | **46.86** (+1.61 pp vs 45.24 alone) |
-| Ego4D-GLC (transfer) | 29.21 | **39.36** (+10.1 pp, 95% CI [+9.0, +11.6]) | **42.50**; with a fine-tuned Ego4D-GLC **43.56** |
+| GLC (EGTEA-trained) | 45.27 | **45.85** (fixed-threshold Δ +0.55 pp, 95% CI [+0.36, +0.86]) | **46.86** (+1.61 pp vs 45.24 alone) |
+| Ego4D-GLC (transfer) | 29.21 | **39.36** (fixed-threshold Δ +10.08 pp, 95% CI [+9.0, +11.6]) | **42.50**; with a fine-tuned Ego4D-GLC **43.56** |
+
+Scores are adaptive F1. The Δ and CI values are bootstrapped on **fixed-threshold F1** (`v1_common.bootstrap`); the adaptive differences are +0.58 and +10.15 pp, with no CI computed for them. Never attach these CIs to adaptive differences.
 
 Published GLC reports 44.8 on the same test set; our reproduction scores 45.27.
 
@@ -63,6 +65,7 @@ Published GLC reports 44.8 on the same test set; our reproduction scores 45.27.
   - `experiments/v1_common.py`, `v1_train_s.py`, `v1_refit_cues.py`, `v1_cache.py`, `v1_fusion.py`, `v1_figures.py`: the main pipeline.
   - `scripts/v1_aug_pipeline.sh`: the augmentation study.
   - `experiments/v1_extra.py`, `v1_finetune_e.py`: the extra round.
+  - `experiments/v1_extra2.py`: the fusion-methods round (other ways to combine the maps).
 - **Decisions made along the way:**
   - **2026-11-29, before test scoring:** the weight grid was widened (ViNet-S ≤1.3, DINOv2 ≤0.6, prior ≤0.45; 1,428 combinations), because the first fit put every Ego4D-GLC weight at the top of the range. The first lock is kept as `lock_grid1.json`. GLC's choice didn't change.
   - **DINOv2 retrain fix:** v0's saved DINOv2 features had been deleted in a disk cleanup, so `v1_refit_cues.py` recomputes them. It refuses to train unless the old head reproduces v0's DINOv2 maps on the recomputed features.
@@ -86,7 +89,9 @@ Published GLC reports 44.8 on the same test set; our reproduction scores 45.27.
 
 **Locked choices:** GLC + flip averaging + ViNet-S at weight 0.2. Ego4D-GLC + flip averaging + ViNet-S 1.3, DINOv2 0.6, prior 0.3.
 
-| Comparison | Δ F1 (pp) | 95% CI | Holm p |
+All Δ, CI and p values below are on fixed-threshold F1 (threshold locked on the 6 held-out subjects). This matters for the augmented-maps rows: in adaptive F1, GLC's augmented-maps fit is +0.03 pp vs main (45.88 vs 45.85), not −0.29.
+
+| Comparison | Δ fixed-threshold F1 (pp) | 95% CI | Holm p |
 |---|---:|---|---:|
 | GLC + cues vs GLC alone | +0.55 | [+0.36, +0.86] | <0.001 |
 | GLC + cues vs GLC + flip averaging | +0.43 | [+0.38, +0.49] | <0.001 |
@@ -98,7 +103,7 @@ Published GLC reports 44.8 on the same test set; our reproduction scores 45.27.
 
 **What this means:**
 - **Our setup matches the literature:** GLC alone scores 45.27 vs the published 44.8. The 0.5 pp difference is plausibly OpenCV vs PyAV video decoding.
-- **The cues give GLC a modest but solid gain** (+0.55 pp), and give the transferred Ego4D-GLC a large one (+10.1 pp, closing about 63% of its gap to GLC).
+- **The cues give GLC a modest but solid gain** (adaptive +0.58 pp; fixed-threshold +0.55 pp), and give the transferred Ego4D-GLC a large one (adaptive +10.15 pp, closing about 63% of its gap to GLC).
 - **The fixed v0 weights did slightly better on test than the fitted ones** (45.93 vs 45.85). That's consistent with the fit under-weighting the cues (next section). We didn't switch, because choosing by test results would bias the result.
 - **Headroom remains:** picking the best model per frame (an "oracle", not deployable) would reach 53.71 for GLC and 48.07 for Ego4D-GLC.
 - **Don't claim state of the art.** ECOGaze reports 45.9 in a different (causal) setting, and newer methods may score higher.
@@ -133,7 +138,7 @@ Published GLC reports 44.8 on the same test set; our reproduction scores 45.27.
 | GLC + cues: clean-trained vs augmentation-trained cues | 45.85 vs 45.91 |
 | Ego4D-GLC + cues: clean-trained vs augmentation-trained cues | 39.36 vs 38.71 |
 
-| Comparison | Δ F1 (pp) | 95% CI | Holm p |
+| Comparison | Δ fixed-threshold F1 (pp) | 95% CI | Holm p |
 |---|---:|---|---:|
 | ViNet-S with vs without augmentation | −1.84 | [−2.18, −1.46] | <0.001 |
 | DINOv2 head with vs without augmentation | −1.57 | [−2.01, −1.02] | <0.001 |
@@ -190,14 +195,41 @@ With the main protocol instead (fitted on the 6 held-out subjects), the wider we
 **What this means:**
 - **Fitted on test people GLC never trained on, the same cues give GLC +1.61 pp instead of +0.55,** with ViNet-S weighted about 1.3 instead of 0.2. This is the second headline and the clearest evidence for the previous section.
 - **Adding an Ego4D-GLC model to GLC, and gating, don't help.**
-- **The wider weight range adds about 3 pp to the transfer result;** its best weights still sit at the top of the range, so the gain is probably understated.
+- **The wider weight range adds about 3 pp to the transfer result.** Its best weights sat at the top of that range, but an even wider range (fusion-methods round, below) adds at most +0.47 pp, not significant. So the range no longer limits the result.
 - **Fine-tuning Ego4D-GLC alone made it worse** (its maps likely became blurrier, since the training loss rewards spread-out maps while F1 rewards sharp peaks; a batch-norm side effect isn't ruled out). Combined with the cues, it gives the best transfer result.
 - **These numbers use test subjects to choose weights,** so they're labelled post-hoc and stay the second headline. The locked main results remain the primary claim.
 
+### Fusion-methods round (post-hoc, 2026-11-29)
+**What it is:** a check of whether a different way of combining the same maps beats our weighted product (log-linear fusion). It uses the same saved maps and the same test-CV. Code: `experiments/v1_extra2.py`; results in `results/v1/extra/summary_extra2.json`. The script first reproduces the earlier test-CV numbers above (GLC 46.86, Ego4D-GLC 42.50, fine-tuned 43.56) and refuses to continue if they differ.
+
+**Methods compared** (for all three base models):
+- **Log-linear, wider + sharpening:** a bigger weight range, plus a power on the base model's map that makes it peakier or flatter. GLC gets the sharpening for the first time.
+- **Linear pooling:** a weighted *average* of the maps instead of a product, with an optional power afterwards.
+- **Rank fusion:** each map is turned into per-frame percentile ranks before being combined, which ignores how confident each map is.
+- **Centre/edge weights:** log-linear, but each cue gets one weight in the centre of the frame and another at the edges. "Centre" is where the training-set prior is above its median, so it uses no test labels.
+- **Any:** test-CV picks the best method on the training folds.
+
+| F1 % (all test-CV) | GLC | Ego4D-GLC | Fine-tuned Ego4D-GLC |
+|---|---:|---:|---:|
+| Log-linear (as above) | 46.86 | 42.50 | 43.56 |
+| Log-linear, wider + sharpening | 46.82 (−0.04) | 42.97 (+0.47, Holm p 0.51) | 43.56 (same weights picked) |
+| Linear pooling | 45.79 (−1.07)* | 39.12 (−3.38)* | 39.77 (−3.78)* |
+| Rank fusion | 43.31 (−3.55)* | 38.25 (−4.25)* | 40.76 (−2.80)* |
+| Centre/edge weights | 46.86 (+0.01) | 41.67 (−0.83)* | 43.46 (−0.10) |
+| Any (CV picks) | log-linear chosen | log-linear chosen | log-linear chosen |
+
+Differences are in pp vs log-linear; * marks Holm p < 0.05 (paired subject bootstrap).
+
+**What this means:**
+- **Log-linear fusion wins or ties against every standard alternative.** When allowed to pick any method, test-CV always picks a log-linear one.
+- **Why products beat averages here:** the metric counts every pixel above 2% of the map's peak as predicted gaze, so the map's shape matters. Multiplying keeps the base model's sharp peak and lets the cues reshape it. Averaging spreads cue probability everywhere and blurs the map. Ranks discard how confident each map is.
+- **One weight per cue is enough:** separate centre and edge weights add nothing.
+- **The "weights at the top of the range" concern is settled:** a wider range gives at most +0.47 pp, not significant. We still report 42.50 as the transfer second headline and mention 42.97 only as this check.
+
 ## Where things are
 - **Code and docs:** branch `v1-official-split` (merge to `main` via pull request).
-- **Results, figures and tables:** `results/v1/` on the VM: `summary.json` (main), `summary_aug.json` (augmentation), `extra/summary_extra.json` and `extra/summary_eft.json` (extra round), `deploy/deploy.json`, `figures/`.
-- **Registry:** `agents/EXPERIMENTS.csv`, one row per scored configuration (242 rows; digest and row conventions in "Registry and deliverables" at the end of this file).
+- **Results, figures and tables:** `results/v1/` on the VM: `summary.json` (main), `summary_aug.json` (augmentation), `extra/summary_extra.json` and `extra/summary_eft.json` (extra round), `extra/summary_extra2.json` (fusion-methods round), `deploy/deploy.json`, `figures/`. A local copy of all 14 figures and `results_tables.md` is in the Windows checkout's `figures/` (copied 2026-11-29, not tracked in Git).
+- **Registry:** `agents/EXPERIMENTS.csv`, one row per scored configuration (254 rows; digest and row conventions in "Registry and deliverables" at the end of this file).
 
 ---
 
@@ -346,7 +378,7 @@ P+ST FP16 reduces serialized size49.93%, runtime state49.97%, peak allocation22.
 - [He et al. 2016](https://doi.org/10.1109/CVPR.2016.90) residual identity; [Kümmerer et al. 2018](https://doi.org/10.1007/978-3-030-01270-0_47) metric-specific readout; [Zhao et al. 2019](https://openaccess.thecvf.com/content_ICCV_2019/html/Zhao_Optimizing_the_F-Measure_for_Threshold-Free_Salient_Object_Detection_ICCV_2019_paper.html) and [Narasimhan et al. 2015](https://proceedings.mlr.press/v37/narasimhana15.html) F-measure optimization; [Hinton 2002](https://doi.org/10.1162/089976602760128018) geometric combination; [Tavakoli et al. 2019](https://doi.org/10.1109/WACV.2019.00035) manipulation cues; [Linardos et al. 2021](https://openaccess.thecvf.com/content/ICCV2021/html/Linardos_DeepGaze_IIE_Calibrated_Prediction_in_and_Out-of-Domain_for_State-of-the-Art_Saliency_ICCV_2021_paper.html) calibrated saliency; [Jitkrittum et al. 2023](https://proceedings.neurips.cc/paper_files/paper/2023/hash/1f09e1ee5035a4c3fe38a5681cae5815-Abstract-Conference.html) cascade deferral. [GazeFlow](https://github.com/zhaosheng-thu/GazeFlow) and [ECOGaze](https://openaccess.thecvf.com/content/CVPR2026W/GAZE/html/Li_How_Much_Future_Helps_A_Controlled_Study_of_Future-Privileged_Supervision_CVPRW_2026_paper.html) deferred; no directly comparable literature numbers.
 
 ## Registry and deliverables
-`EXPERIMENTS.csv`: 242 unique runs, r46 (2026-11-29), SHA-256 `ad7f49085cc4999f6a772c58f5ad917dffdc82d33f43d4c5d03e06ce9c5c5913`. v1 adds 43 rows: 12 `v1/extra_cv/*` (test-CV), 1 `v1/extra_bfit/*`, plus:
+`EXPERIMENTS.csv`: 254 unique runs, r47 (2026-11-29), SHA-256 `72e4780acbbd6e5a93bccb336202c621d5dee7f591c4ed8881dad2f81bb8d81d`. v1 adds 55 rows: 12 `v1/extra_cv/*` (test-CV), 1 `v1/extra_bfit/*`, 12 `v1/extra2_cv/*` (fusion-methods round, test-CV; its log-linear and model-alone rows reproduce existing `v1/extra_cv/*` rows and are not duplicated, and "any" is not a separate row because it always picked a log-linear configuration), plus:
 - 14 `v1/test/*` rows: GLC-protocol official test. The minmax column holds fixed-threshold F1 at the B-locked threshold; adaptive values are in `results/v1/summary.json`, and legacy probability F1 is not computed in v1.
 - 5 `v1/s_choice/*` B-subset rows.
 - 8 `v1/test_aug_study/*` rows (`results/v1/summary_aug.json`).
@@ -360,7 +392,7 @@ v0 notes below are historical. F1 percentage rounded to 3 decimals; blanks unava
 |---|---:|---|
 | Problem | 10% | Objective, constraints, related work |
 | Method/code | 30% | Alignment/augmentation examples, manifests, tested [repo](https://github.com/hady-mahmoud-aus/gaze_estimation_ensemble), setup/weights/configs/commands |
-| Results/analysis | 30% | Loss/F1 curves, subset ranking, fusion/augmentation, compression and F1–VRAM/latency/size plots, both datasets, qualitative failures |
+| Results/analysis | 30% | Loss/F1 curves, subset ranking, fusion/augmentation, compression and F1–VRAM/latency/size plots, qualitative failures |
 | Report | 20% | Abstract, intro, related work, methods, results, discussion/limitations, conclusion; complementarity, negative results, occlusion/motion/off-center gaze, shift/leakage/efficiency |
 | Demo/Q&A | 10% | Video gaze overlay, branch maps, optional GT, measured speed/VRAM; label offline inference |
-Preserve logs/configs/seeds/plots. Protect held-out evaluation, FP32/FP16 and report/demo over unsupported low-bit debugging. Minimum: controlled augmentation, 15 subsets, uniform/static/dynamic (CNN implemented), both datasets, measured efficiency. Report incomplete/negative results honestly.
+Preserve logs/configs/seeds/plots. Protect held-out evaluation, FP32/FP16 and report/demo over unsupported low-bit debugging. Minimum: controlled augmentation, 15 subsets, uniform/static/dynamic (CNN implemented), measured efficiency. (2026-11-29: an earlier "both datasets" item here was not in the actual rubric, per user; removed.) Report incomplete/negative results honestly.

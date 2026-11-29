@@ -1,5 +1,5 @@
 # Project status
-Last updated: 2026-11-29 | Documentation set r79
+Last updated: 2026-11-29 | Documentation set r82
 
 Terms such as "held-out subjects", "test-CV", "lock" and the code names T/E/S/D/P are explained in the Glossary at the top of `PROJECT.md`.
 
@@ -11,9 +11,10 @@ Terms such as "held-out subjects", "test-CV", "lock" and the code names T/E/S/D/
 | Main pipeline (official split, GLC protocol, locked fusion, single test run) | Done |
 | Augmentation study | Done |
 | Extra round (post-hoc: test-CV fitting, gating, Ego4D-GLC fine-tune) | Done |
-| Figures (14) and results tables | Done and checked on real data (`results/v1/figures/` on the VM) |
-| Code and docs on branch `v1-official-split` | Committed. The latest commit (extra round + new figures + these docs) may still be pending on the VM. Pushing and merging are your call |
-| Report | **To do** |
+| Fusion-methods round (post-hoc: averaging, rank fusion, centre/edge weights, wider range) | Done: log-linear wins or ties |
+| Figures (14) and results tables | Done and checked on real data (`results/v1/figures/` on the VM; local copy in `figures/`) |
+| Code and docs on branch `v1-official-split` | Committed and on GitHub (latest `4b1a4f0`). Merging to `main` is your call |
+| Report | **In progress**: outline agreed in `report/paper_outline.md` (2 RQs; local, not committed) |
 | Demo | **To do** |
 | README rewrite for v1 | **To do**: it still describes v0 |
 
@@ -23,7 +24,6 @@ Terms such as "held-out subjects", "test-CV", "lock" and the code names T/E/S/D/
 
 ## Still open (optional, not planned)
 - ViNet-S was still improving after its 3 training epochs; longer training would probably help.
-- Ego4D-GLC's best weights sit at the top of the searched range, so its gain is probably understated.
 - One evaluation dataset only (GTEA could not be downloaded).
 - The fine-tuned Ego4D-GLC got worse on its own (likely blurrier maps from the training loss); a batch-norm side effect wasn't ruled out.
 
@@ -41,6 +41,7 @@ Terms such as "held-out subjects", "test-CV", "lock" and the code names T/E/S/D/
 8. **Figure review and fixes:** qualitative examples rebuilt; labels made readable.
 9. **Extra round (post-hoc, test-CV):** fitting on people GLC never saw triples GLC's gain (46.86). An extra Ego4D-GLC cue and gating don't help. Fine-tuned Ego4D-GLC + cues gives the best transfer result (43.56).
 10. **Four more figures** (method overview, train-vs-test gap, simple vs learned fusion, chosen fusion weights) and a plain-language rewrite of these docs.
+11. **Fusion-methods round (post-hoc, test-CV):** weighted averaging, rank fusion and centre/edge weights all lose to or tie the log-linear fusion. An even wider weight range adds at most +0.47 pp (not significant), which settles the old "weights at the top of the range" concern.
 
 ---
 
