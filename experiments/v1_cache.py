@@ -18,6 +18,10 @@ from experiments import v1_common as c
 
 
 def model_for(branch, stage, device):
+    if branch == 'Eft':      # Ego4D GLC fine-tuned on part A (same model for B and test; no all-32 refit)
+        from experiments.v1_finetune_e import eft_model
+        model, info = eft_model()
+        return model.to(device), info
     if branch in c.ANCHORS:
         ck = c.anchor_checkpoint(branch)
         return c.build_anchor(branch).to(device), dict(checkpoint=str(ck), checkpoint_sha256=c.sha(ck))
@@ -33,7 +37,7 @@ def model_for(branch, stage, device):
 
 
 def branch_maps(branch, model, sample, device):
-    if branch in c.ANCHORS:
+    if branch in c.ANCHORS or branch == 'Eft':
         return c.anchor_maps(model, sample, device)
     if branch in ('S', 'Sa'):
         return c.s_maps(model, sample, device)
@@ -240,7 +244,7 @@ def self_test():
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('stage', choices=['self-test', 'smoke', 'cache', 'deploy'])
-    p.add_argument('--branch', choices=['T', 'E', 'S', 'D', 'Sa', 'Da']); p.add_argument('--set', dest='set_name', choices=list(c.SETS))
+    p.add_argument('--branch', choices=['T', 'E', 'S', 'D', 'Sa', 'Da', 'Eft']); p.add_argument('--set', dest='set_name', choices=list(c.SETS))
     a = p.parse_args(); torch.set_num_threads(2)
     if a.stage == 'cache':
         c.require(a.branch and a.set_name, '--branch and --set are required for cache')
