@@ -20,7 +20,7 @@ Published GLC reports 44.8 on the same test set; our reproduction scores 45.27.
 - **Cues:** ViNet-S video saliency (`S`), a DINOv2 image-feature model with a small trained head (`D`), and an empirical prior map of where gaze usually falls (`P`).
 - **Fusion:** combining the maps. Our main method multiplies the anchor's map by the cue maps raised to fitted weights (a weighted product, also called log-linear fusion). A higher cue weight means the cue counts more.
 - **Flip averaging (TTA):** run a model on the mirrored clip too, mirror its output back, and average the two maps.
-- **The 6 held-out subjects ("slice B" in code):** 6 of the 32 people in the official training set, never used to train our cue models. All fusion choices are made on them. GLC's authors did train GLC on them, which matters (see "Why where the fusion is fitted matters").
+- **The 6 held-out subjects ("slice B" in code):** 6 of the 32 people in the official training set, never used to train our cue models. All fusion choices are made on them. GLC's authors did train GLC on their clips, which matters (see "Why where the fusion is fitted matters").
 - **The 26 training subjects ("part A" in code):** the other 26 training people; they train our cue models.
 - **Retrain on all 32:** after all choices are frozen, every cue model is retrained on all 32 training subjects with the same settings, before the single test run.
 - **Lock:** the file `results/v1/lock.json` that freezes every choice before the test set is scored.
@@ -41,6 +41,7 @@ Published GLC reports 44.8 on the same test set; our reproduction scores 45.27.
 
 ## Evaluation protocol
 - **Data:** official EGTEA Gaze+ split 1. 8,299 training clips (32 subjects) and 2,021 test clips (26 subjects; one corrupt clip excluded, as GLC's own code does).
+- **The split is by clip, not by person:** all 26 test subjects also appear in the training list (checked 2026-11-29), and 4 of our 6 fitting subjects are among them. No clip is in both lists. So "unseen" in this project always means unseen *clips*, never unseen people. Don't claim results generalise to new people.
 - **Frames:** GLC's protocol. Per clip, decode the first 64 frames and score the 8 at evenly spaced positions [0, 9, 18, 27, 36, 45, 54, 63]. Only fixation frames are scored: 8,297 frames on the test set.
 - **Metric:** F1 between the predicted map and the true gaze region, computed exactly as in GLC's code (map rescaled to 0–1, 11 thresholds from 0 to 0.02). Adaptive F1 is the headline; fixed F1, precision and recall are also reported.
 - **Uncertainty:** paired bootstrap over test subjects (10,000 resamples), Holm-corrected.
@@ -122,7 +123,7 @@ All Δ, CI and p values below are on fixed-threshold F1 (threshold locked on the
 ## Why where the fusion is fitted matters
 - GLC scores **50.82** on the 6 held-out training subjects but **45.27** on test (−5.6 pp). That's normal for a model scored on its own training videos.
 - Ego4D-GLC, which never saw EGTEA, does the opposite: **24.19 → 29.21** (+5.0 pp). So those 6 people are actually *harder* than the test set, and GLC's advantage on them is about **10.6 pp**.
-- **Consequence:** fitting the fusion on those 6 people makes GLC look better than it is, so the fit gives the cues too little weight. The extra round confirms it: fitted on test people GLC never saw, GLC's ViNet-S weight rises from 0.2 to 1.3 and the gain triples. Ego4D-GLC, the control, barely changes.
+- **Consequence:** fitting the fusion on those 6 people makes GLC look better than it is, so the fit gives the cues too little weight. The extra round confirms it: fitted on test clips GLC was never trained on (the same people appear in training, but not these clips), GLC's ViNet-S weight rises from 0.2 to 1.3 and the gain triples. Ego4D-GLC, the control, barely changes.
 - This is a known pitfall of stacking on a released model whose training data you can't control. We present it as a finding, not a flaw of GLC.
 
 ## Augmentation study (controlled; designed and started before the main test numbers were viewed)
@@ -193,7 +194,7 @@ Fitting the fusion on clean + augmented maps changed nothing significant (all |�
 With the main protocol instead (fitted on the 6 held-out subjects), the wider weight range gives Ego4D-GLC + cues **42.33**.
 
 **What this means:**
-- **Fitted on test people GLC never trained on, the same cues give GLC +1.61 pp instead of +0.55,** with ViNet-S weighted about 1.3 instead of 0.2. This is the second headline and the clearest evidence for the previous section.
+- **Fitted on test clips GLC was never trained on, the same cues give GLC +1.61 pp instead of +0.55,** with ViNet-S weighted about 1.3 instead of 0.2. This is the second headline and the clearest evidence for the previous section.
 - **Adding an Ego4D-GLC model to GLC, and gating, don't help.**
 - **The wider weight range adds about 3 pp to the transfer result.** Its best weights sat at the top of that range, but an even wider range (fusion-methods round, below) adds at most +0.47 pp, not significant. So the range no longer limits the result.
 - **Fine-tuning Ego4D-GLC alone made it worse** (its maps likely became blurrier, since the training loss rewards spread-out maps while F1 rewards sharp peaks; a batch-norm side effect isn't ruled out). Combined with the cues, it gives the best transfer result.

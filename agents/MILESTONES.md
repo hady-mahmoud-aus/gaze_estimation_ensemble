@@ -39,7 +39,7 @@ Terms such as "held-out subjects", "test-CV", "lock" and the code names T/E/S/D/
 6. **Retrain on all 32 subjects, then a single test run:** GLC 45.27 → 45.85, Ego4D-GLC 29.21 → 39.36. FP16 deployment measured.
 7. **Augmentation study** (designed before the test numbers were seen): augmentation-trained cues are slightly worse on clean video but more robust on degraded video.
 8. **Figure review and fixes:** qualitative examples rebuilt; labels made readable.
-9. **Extra round (post-hoc, test-CV):** fitting on people GLC never saw triples GLC's gain (46.86). An extra Ego4D-GLC cue and gating don't help. Fine-tuned Ego4D-GLC + cues gives the best transfer result (43.56).
+9. **Extra round (post-hoc, test-CV):** fitting on clips GLC was never trained on triples GLC's gain (46.86). An extra Ego4D-GLC cue and gating don't help. Fine-tuned Ego4D-GLC + cues gives the best transfer result (43.56).
 10. **Four more figures** (method overview, train-vs-test gap, simple vs learned fusion, chosen fusion weights) and a plain-language rewrite of these docs.
 11. **Fusion-methods round (post-hoc, test-CV):** weighted averaging, rank fusion and centre/edge weights all lose to or tie the log-linear fusion. An even wider weight range adds at most +0.47 pp (not significant), which settles the old "weights at the top of the range" concern.
 
