@@ -8,6 +8,7 @@ Run from root:
 import argparse
 import itertools
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -31,8 +32,10 @@ PUBLISHED = [dict(method='GLC (Lai et al., BMVC 2022 / IJCV 2024)', f1=44.8, not
 # ---------------------------------------------------------------- cached data
 class SetData:
     """Fixation frames of one cached set (all 8 protocol frames per clip), all branches aligned."""
-    def __init__(self, set_name, branches=('T', 'E', 'S', 'D')):
+    def __init__(self, set_name, cues='clean'):
         from datasets.egtea_v1 import subject
+        cfg = c.cue_cfg(cues); self.sk, self.dk, self.cues = cfg['S'], cfg['D'], cues
+        branches = ('T', 'E', self.sk, self.dk)
         out = c.CACHE / set_name; self.name, self.info, labels, stream = set_name, {}, None, None
         for b in branches:
             done = out / f'{b}_complete.json'
@@ -40,7 +43,7 @@ class SetData:
             comp, cfg = c.read(done), c.read(out / f'{b}_config.json')
             c.require(cfg['set'] == set_name and cfg['branch'] == b, f'Cache config mismatch {set_name}/{b}')
             c.require(c.sha(out / f'{b}.npy') == comp['maps_sha256'], f'Cache maps changed {set_name}/{b}')
-            if b != 'D':
+            if b not in ('D', 'Da'):
                 c.require(c.sha(out / f'{b}_flip.npy') == comp['flip_sha256'], f'Flip maps changed {set_name}/{b}')
             z = np.load(out / f'{b}_labels.npz', allow_pickle=False); lab = {k: z[k] for k in z.files}
             if labels is None:
@@ -64,13 +67,14 @@ class SetData:
         self.xy = torch.from_numpy(labels['gaze_xy'].reshape(-1, 2)[self.flat].copy())
         self.maps = {}
         for b in branches:
-            for suffix in ([''] if b == 'D' else ['', '_flip']):
+            for suffix in ([''] if b in ('D', 'Da') else ['', '_flip']):
                 arr = np.load(out / f'{b}{suffix}.npy', mmap_mode='r').reshape(n * 8, 64, 64)
                 self.maps[b + ('f' if suffix else '')] = torch.from_numpy(np.ascontiguousarray(arr[self.flat]))
         print(f'{set_name}: {n} clips, {len(self.flat)} fixation frames, {len(self.subject_names)} subjects', flush=True)
 
     def components(self, anchor, P):
-        return dict(A=self.maps[anchor], Af=self.maps[anchor + 'f'], S=self.maps['S'], Sf=self.maps['Sf'], D=self.maps['D'], P=P)
+        return dict(A=self.maps[anchor], Af=self.maps[anchor + 'f'], S=self.maps[self.sk], Sf=self.maps[self.sk + 'f'],
+                    D=self.maps[self.dk], P=P)
 
 
 # ---------------------------------------------------------------- spec application
@@ -344,14 +348,14 @@ def fit(widen=False):
 
 
 # ---------------------------------------------------------------- test scoring
-def verify_refit(test_info):
-    ch = c.s_choice()
-    s_model = test_info['S']['config']['model']
+def verify_refit(test_info, cues='clean'):
+    cfg = c.cue_cfg(cues); ch = c.s_choice(cues)
+    s_model = test_info[cfg['S']]['config']['model']; s_refit, d_test = Path(cfg['s_refit']), Path(cfg['d_test'])
     if ch['variant'] == 'finetuned':
-        c.require(c.S_REFIT.is_file() and s_model.get('state_sha256') == c.sha(c.S_REFIT), 'Test S cache was not made with the refit S')
+        c.require(s_refit.is_file() and s_model.get('state_sha256') == c.sha(s_refit), f'Test {cfg["S"]} cache was not made with the refit S')
     else:
         c.require(s_model['variant'] == ch['variant'], 'Test S cache variant differs from choice')
-    c.require(c.D_REFIT.is_file() and test_info['D']['config']['model']['head_sha256'] == c.sha(c.D_REFIT), 'Test D cache was not made with the refit D head')
+    c.require(d_test.is_file() and test_info[cfg['D']]['config']['model']['head_sha256'] == c.sha(d_test), f'Test {cfg["D"]} cache was not made with the refit D head')
     c.require(c.P_REFIT.is_file(), 'Missing refit prior')
 
 
@@ -444,6 +448,134 @@ def score_test():
     print(f'PASS: test scored once; summary at {c.ROOT / "summary.json"}', flush=True)
 
 
+# ---------------------------------------------------------------- augmentation study
+class Merged:
+    """B_clean ∪ B_aug fixation frames: augmented copies enlarge the fusion fitting set."""
+    def __init__(self, a, b):
+        c.require(a.subject_names == b.subject_names, 'B subject mismatch between clean and augmented sets')
+        self.subject_names, self.parts = a.subject_names, (a, b)
+        self.gt, self.subj, self.counts = torch.cat([a.gt, b.gt]), torch.cat([a.subj, b.subj]), a.counts + b.counts
+
+    def components(self, anchor, P):
+        ca, cb = (x.components(anchor, P) for x in self.parts)
+        return {k: (P if k == 'P' else torch.cat([ca[k], cb[k]])) for k in ca}
+
+
+def best_loglinear(data, comp, device):
+    results = grid(comp, data, device); k = pick(results, data.counts)
+    return with_threshold(results[k][0], results[k][1], data.counts), results
+
+
+ALONE = dict(type='loglinear', anchor_tta=False, s_tta=False, weights=dict(S=0., D=0., P=0.))
+
+
+def fit_augcues():
+    """Same B-only loglinear selection as the main lock (fusion type fixed to the main choice), with S and D trained with augmentation."""
+    cfg = c.cue_cfg('aug'); path = Path(cfg['lock']); c.require(not path.exists(), f'{path} exists; preserve it')
+    hashes = c.check_partition(); device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    choice = c.s_choice('aug'); P, p_path = c.p_map_for('B')
+    lock = dict(created=time.strftime('%Y-%m-%d %H:%M:%S'), cues='aug', script_sha256=c.sha(__file__), partition=hashes,
+                s_choice=choice, s_choice_sha256=c.sha(cfg['choice']), p_b_sha256=c.sha(p_path),
+                rule='loglinear grid on B_clean (main-lock grid and threshold rule); fusion type fixed to loglinear as chosen in the main pipeline',
+                grid=dict(S=GRID_S, D=GRID_D, P=GRID_P), singles={}, final={}, aug_final={}, anchor_alone={})
+    for arm in ('clean', 'aug'):
+        data = SetData(f'B_{arm}', 'aug')
+        if arm == 'clean':
+            for name, maps in (('S', data.maps[data.sk]), ('S_tta', c.tta(data.maps[data.sk], data.maps[data.sk + 'f'])), ('D', data.maps[data.dk])):
+                pr, idx = frame_pr(maps, data, device); r, _, _ = summarize(pr, data, idx)
+                lock['singles'][name] = dict(threshold=r['threshold'], b_f1=r['adaptive_f1'])
+        for anchor in c.ANCHORS:
+            best, results = best_loglinear(data, data.components(anchor, P), device)
+            (lock['final'] if arm == 'clean' else lock['aug_final'])[anchor] = best
+            if arm == 'clean':
+                lock['anchor_alone'][anchor] = with_threshold(ALONE, find(results, ALONE), data.counts)
+            print(f'AUG-CUES {anchor}/{arm}: {best["weights"]} anchorTTA={best["anchor_tta"]} sTTA={best["s_tta"]} thr={best["threshold"]} B F1 {100 * best["b_f1"]:.3f}%', flush=True)
+        del data
+    c.save(path, lock); print(f'PASS: augmented-cue lock written to {path}', flush=True)
+
+
+def fit_both(cues):
+    """Fusion fitted on B_clean ∪ B_aug (training set enlarged with augmented copies), loglinear grid."""
+    path = c.ROOT / f'lock_both_{cues}.json'; c.require(not path.exists(), f'{path} exists; preserve it')
+    hashes = c.check_partition(); device = torch.device('cuda' if torch.cuda.is_available() else 'cpu'); P, _ = c.p_map_for('B')
+    a, b = SetData('B_clean', cues), SetData('B_aug', cues); m = Merged(a, b)
+    out = dict(created=time.strftime('%Y-%m-%d %H:%M:%S'), cues=cues, script_sha256=c.sha(__file__), partition=hashes,
+               rule='loglinear grid fitted on the union of B_clean and B_aug fixation frames',
+               fitted_after_main_test_scoring=(c.ROOT / 'summary.json').exists(), frames=int(m.counts.sum()), final={})
+    for anchor in c.ANCHORS:
+        best, _ = best_loglinear(m, m.components(anchor, P), device); out['final'][anchor] = best
+        print(f'BOTH-FIT {cues} {anchor}: {best["weights"]} anchorTTA={best["anchor_tta"]} sTTA={best["s_tta"]} thr={best["threshold"]} F1 {100 * best["b_f1"]:.3f}%', flush=True)
+    c.save(path, out); print(f'PASS: clean+aug fusion fit written to {path}', flush=True)
+
+
+def _robust(spec, comp_c, data_c, comp_a, data_a, device):
+    common = np.intersect1d(data_c.flat, data_a.flat)
+    ic, ia = torch.as_tensor(np.searchsorted(data_c.flat, common)), torch.as_tensor(np.searchsorted(data_a.flat, common))
+    rc, _, _ = summarize(frame_pr(spec_maps(spec, comp_c, device), data_c, device, ic)[0], data_c, ic, spec['threshold'])
+    ra, _, _ = summarize(frame_pr(spec_maps(spec, comp_a, device), data_a, device, ia)[0], data_a, ia, spec['threshold'])
+    return dict(clean_f1=rc['adaptive_f1'], aug_f1=ra['adaptive_f1'], drop_pp=100 * (rc['adaptive_f1'] - ra['adaptive_f1']), frames=int(len(common)))
+
+
+def score_extra():
+    """Augmentation study on test: cue models trained with vs without augmentation; fusion fitted on clean vs clean+aug."""
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu'); c.check_partition()
+    main, augl = c.read(c.LOCK), c.read(c.cue_cfg('aug')['lock'])
+    both = {k: c.read(c.ROOT / f'lock_both_{k}.json') for k in ('clean', 'aug') if (c.ROOT / f'lock_both_{k}.json').exists()}
+    P, _ = c.p_map_for('test'); rows, sums, comparisons, robustness = {}, {}, [], {}
+    dc = SetData('test_clean', 'clean'); verify_refit(dc.info, 'clean')
+    da = SetData('test_clean', 'aug'); verify_refit(da.info, 'aug')
+    c.require(np.array_equal(dc.flat, da.flat) and dc.subject_names == da.subject_names, 'Clean/aug-cue test frames differ')
+
+    def score(name, maps, data, thr):
+        pr, idx = frame_pr(maps, data, device); r, s, _ = summarize(pr, data, idx, thr); rows[name], sums[name] = r, s
+
+    def compare(x, y):
+        comparisons.append(dict(candidate=x, comparator=y, **c.bootstrap(sums[x], sums[y], dc.counts, th_index(rows[x]['fixed_threshold']),
+                                                                         th_index(rows[y]['fixed_threshold']))))
+    score('S_clean_trained', dc.maps['S'], dc, main['singles']['S']['threshold'])
+    score('S_aug_trained', da.maps['Sa'], da, augl['singles']['S']['threshold'])
+    score('D_clean_trained', dc.maps['D'], dc, main['singles']['D']['threshold'])
+    score('D_aug_trained', da.maps['Da'], da, augl['singles']['D']['threshold'])
+    compare('S_aug_trained', 'S_clean_trained'); compare('D_aug_trained', 'D_clean_trained')
+    specs = {}
+    for anchor in c.ANCHORS:
+        specs[anchor] = {anchor: (main['anchor_alone'][anchor], 'clean'), f'{anchor}_final_clean_cues': (main['final'][anchor], 'clean'),
+                         f'{anchor}_final_aug_cues': (augl['final'][anchor], 'aug')}
+        for k in both:
+            specs[anchor][f'{anchor}_bothfit_{k}_cues'] = (both[k]['final'][anchor], k)
+        for name, (spec, cues) in specs[anchor].items():
+            data = dc if cues == 'clean' else da
+            score(name, spec_maps(spec, data.components(anchor, P), device), data, spec['threshold'])
+        compare(f'{anchor}_final_aug_cues', f'{anchor}_final_clean_cues'); compare(f'{anchor}_final_aug_cues', anchor)
+        for k in both:
+            compare(f'{anchor}_bothfit_{k}_cues', f'{anchor}_final_{k}_cues')
+    for x, p in zip(comparisons, c.holm([x['p_two_sided'] for x in comparisons])):
+        x['p_holm'] = p
+    del dc, da
+    if all((c.CACHE / 'test_aug' / f'{b}_complete.json').is_file() for b in ('T', 'E', 'S', 'D', 'Sa', 'Da')):
+        for cues in ('clean', 'aug'):
+            tc, ta = SetData('test_clean', cues), SetData('test_aug', cues)
+            for anchor in c.ANCHORS:
+                for name, (spec, k) in specs[anchor].items():
+                    if k == cues and name != anchor:
+                        robustness[name] = _robust(spec, tc.components(anchor, P), tc, ta.components(anchor, P), ta, device)
+                if cues == 'clean':
+                    robustness[anchor] = _robust(specs[anchor][anchor][0], tc.components(anchor, P), tc, ta.components(anchor, P), ta, device)
+            del tc, ta
+    out = dict(split='official test, fixation frames of 8 protocol frames per clip', main_lock_sha256=c.sha(c.LOCK),
+               aug_lock_sha256=c.sha(c.cue_cfg('aug')['lock']), both_locks={k: c.sha(c.ROOT / f'lock_both_{k}.json') for k in both},
+               rows=rows, comparisons=comparisons, robustness=robustness)
+    c.save(c.ROOT / 'summary_aug.json', out)
+    print('\n=== AUGMENTATION STUDY (test adaptive F1 %, fixed F1 %) ===', flush=True)
+    for n, r in rows.items():
+        print(f'{n:28s} {100 * r["adaptive_f1"]:7.3f} {100 * r["fixed_f1"]:7.3f}', flush=True)
+    for x in comparisons:
+        print(f'{x["candidate"]} vs {x["comparator"]}: {x["delta_pp"]:+.3f} pp, 95% CI [{x["ci95_pp"][0]:+.3f}, {x["ci95_pp"][1]:+.3f}], Holm p {x["p_holm"]:.4f}', flush=True)
+    for n, r in robustness.items():
+        print(f'robustness {n:28s} drop {r["drop_pp"]:+.3f} pp', flush=True)
+    print(f'PASS: augmentation study scored; {c.ROOT / "summary_aug.json"}', flush=True)
+
+
 def self_test():
     c.self_test()
     torch.manual_seed(0)
@@ -469,7 +601,9 @@ def self_test():
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('stage', choices=['self-test', 'fit', 'score-test'])
+    p.add_argument('stage', choices=['self-test', 'fit', 'score-test', 'fit-augcues', 'fit-both', 'score-extra'])
     p.add_argument('--widen', action='store_true', help='archive the first lock and refit on B with the widened grid (before test scoring only)')
+    p.add_argument('--cues', choices=['clean', 'aug'], default='clean', help='cue-model set for fit-both')
     a = p.parse_args(); torch.set_num_threads(4)
-    {'self-test': self_test, 'fit': lambda: fit(a.widen), 'score-test': score_test}[a.stage]()
+    {'self-test': self_test, 'fit': lambda: fit(a.widen), 'score-test': score_test, 'fit-augcues': fit_augcues,
+     'fit-both': lambda: fit_both(a.cues), 'score-extra': score_extra}[a.stage]()

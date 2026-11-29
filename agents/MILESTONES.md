@@ -1,7 +1,18 @@
 # Live progress
 Last updated: 2026-11-28 | Documentation set r76
 
-## Status — v1 rebuild RESUMED (2026-11-28, experiments only tonight)
+## Status — v1 EXPERIMENTS COMPLETE (2026-11-29)
+- Main pipeline and augmentation study are both done; results are recorded in PROJECT (v1 sections) and the registry r45.
+- Remaining work:
+  1. review the real figures (pending download);
+  2. commit stage 2: augmentation-study code, runner script and docs;
+  3. report;
+  4. demo;
+  5. README rewrite for v1;
+  6. repo cleanup on the VM (restore the deleted v0 scripts; optional).
+- Optional extensions: more S epochs (still rising at e3); widen E's grid past the S/D bounds.
+
+## Earlier plan (completed)
 See the PROJECT "v1 rebuild" section. Next steps, in order:
 1. VM self-tests and smoke.
 2. In parallel: S fine-tune on A | T/E/D caches on B and T/E caches on test.

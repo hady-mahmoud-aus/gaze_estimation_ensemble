@@ -117,6 +117,79 @@ def qualitative(plt, lock, n_each=4):
     fig.tight_layout(); fig.savefig(OUT / 'qualitative_T.png'); plt.close(fig)
 
 
+def training_curves(plt, s):
+    """Training and accuracy curves: S fine-tune loss, S slice F1 per epoch, test F1 vs threshold."""
+    hist = c.read(c.ROOT / 's_finetune' / 'history.json'); choice = c.read(c.S_CHOICE)
+    refit = c.read(c.ROOT / 's_refit' / 'complete.json') if (c.ROOT / 's_refit' / 'complete.json').is_file() else None
+    fig, axes = plt.subplots(1, 3, figsize=(12, 3.4))
+    ep = [h['epoch'] for h in hist]
+    ax = axes[0]
+    ax.plot(ep, [h['train_kl'] for h in hist], color=INK, lw=2, marker='o', ms=6, label='26 subjects (part A)')
+    if refit:
+        ax.plot([h['epoch'] for h in refit['history']], [h['train_kl'] for h in refit['history']], color=INK2, lw=2, ls='--',
+                marker='s', ms=6, label='all 32 subjects (refit)')
+    ax.set_xticks(ep); ax.set_xlabel('Epoch'); ax.set_ylabel('Training KL'); ax.legend(fontsize=8)
+    ax.set_title('ViNet-S fine-tuning loss', color=INK, fontsize=10, loc='left')
+    ax = axes[1]
+    f1 = [100 * h['b_subset']['adaptive_f1'] for h in hist]
+    ax.plot(ep, f1, color=INK, lw=2, marker='o', ms=6, label='fine-tuned (letterbox)')
+    for v, ls in (('stretched', ':'), ('letterbox', '--')):
+        y = 100 * choice['scores'][v]['adaptive_f1']; ax.axhline(y, color=INK2, lw=1, ls=ls)
+        ax.annotate(f'frozen {v} {y:.1f}', (ep[0], y), xytext=(0, 3), textcoords='offset points', fontsize=8, color=INK2)
+    ax.annotate(f'{f1[-1]:.1f}', (ep[-1], f1[-1]), xytext=(6, 0), textcoords='offset points', fontsize=9, color=INK, va='center')
+    ax.set_xticks(ep); ax.set_xlabel('Epoch'); ax.set_ylabel('Slice-B F1 (%)')
+    ax.set_title('ViNet-S accuracy on held-out slice B', color=INK, fontsize=10, loc='left')
+    ax = axes[2]; ts = c.thresholds()
+    for a in c.ANCHORS:
+        ax.plot(ts, [100 * v for v in s['rows'][a]['curve']], color=COLOR[a], lw=2, ls='--', label=f'{a} alone')
+        ax.plot(ts, [100 * v for v in s['rows'][f'{a}_final']['curve']], color=COLOR[a], lw=2, label=f'{a} ensemble')
+    ax.set_xlabel('Threshold on min-max scaled map'); ax.set_ylabel('Test F1 (%)'); ax.legend(fontsize=8, ncol=2, loc='best')
+    ax.set_title('Test F1 vs decision threshold', color=INK, fontsize=10, loc='left')
+    fig.tight_layout(); fig.savefig(OUT / 'training_and_accuracy_curves.png'); plt.close(fig)
+
+
+def augmentation(plt, sa):
+    """Augmentation study: cue models trained with vs without augmentation; fusion fitted on clean vs clean+aug."""
+    fig, axes = plt.subplots(1, 3, figsize=(12, 3.4))
+    ax = axes[0]; names = ('S', 'D'); x = np.arange(2)
+    for k, (suffix, fill) in enumerate((('clean_trained', 'white'), ('aug_trained', INK))):
+        vals = [100 * sa['rows'][f'{n}_{suffix}']['adaptive_f1'] for n in names]
+        ax.bar(x + (k - .5) * .36, vals, width=.34, color=fill, edgecolor=INK, linewidth=1.5, label='trained clean' if k == 0 else 'trained with augmentation')
+        for xi, v in zip(x + (k - .5) * .36, vals):
+            ax.annotate(f'{v:.1f}', (xi, v), xytext=(0, 3), textcoords='offset points', ha='center', fontsize=8, color=INK)
+    ax.set_xticks(x); ax.set_xticklabels(['ViNet-S', 'DINOv2 head']); ax.set_ylabel('Test F1 (%)')
+    ax.set_ylim(0, ax.get_ylim()[1] * 1.45); ax.legend(fontsize=8, loc='upper left', ncol=1)
+    ax.set_title('Cue models alone', color=INK, fontsize=10, loc='left'); ax.grid(axis='x', visible=False)
+    for ax, a in zip(axes[1:], c.ANCHORS):   # dot plot: differences are small, so a non-zero axis is used (bars would mislead)
+        order = [a, f'{a}_final_clean_cues', f'{a}_final_aug_cues'] + [f'{a}_bothfit_{k}_cues' for k in ('clean', 'aug') if f'{a}_bothfit_{k}_cues' in sa['rows']]
+        labels = {a: f'{a} alone', f'{a}_final_clean_cues': 'clean-trained cues', f'{a}_final_aug_cues': 'aug-trained cues',
+                  f'{a}_bothfit_clean_cues': 'clean cues, fit clean+aug', f'{a}_bothfit_aug_cues': 'aug cues, fit clean+aug'}
+        vals = [100 * sa['rows'][n]['adaptive_f1'] for n in order][::-1]; order = order[::-1]
+        ax.hlines(range(len(order)), min(vals), vals, color=GRID, lw=1.5)
+        ax.scatter(vals, range(len(order)), s=64, zorder=3, color=[INK2 if n == a else COLOR[a] for n in order])
+        for i, v in enumerate(vals):
+            ax.annotate(f'{v:.2f}', (v, i), xytext=(7, 0), textcoords='offset points', va='center', fontsize=8, color=INK)
+        ax.set_yticks(range(len(order))); ax.set_yticklabels([labels[n] for n in order], fontsize=8); ax.grid(axis='y', visible=False)
+        span = max(vals) - min(vals); ax.set_xlim(min(vals) - .1 * span - .05, max(vals) + .35 * span + .1)
+        ax.set_xlabel('Test F1 (%)'); ax.set_title(f'{a} ensembles' + (' (transfer)' if a == 'E' else ''), color=INK, fontsize=10, loc='left')
+    fig.tight_layout(); fig.savefig(OUT / 'augmentation_study.png'); plt.close(fig)
+
+
+def aug_table(sa):
+    lines = ['', '## Augmentation study (test)', '', '| Configuration | Adaptive F1 % | Fixed F1 % |', '|---|---:|---:|']
+    for n, r in sa['rows'].items():
+        lines.append(f'| {n} | {100 * r["adaptive_f1"]:.3f} | {100 * r["fixed_f1"]:.3f} |')
+    lines += ['', '| Comparison | Δ F1 (pp) | 95% CI | Holm p |', '|---|---:|---|---:|']
+    for x in sa['comparisons']:
+        lines.append(f'| {x["candidate"]} vs {x["comparator"]} | {x["delta_pp"]:+.3f} | [{x["ci95_pp"][0]:+.3f}, {x["ci95_pp"][1]:+.3f}] | {x["p_holm"]:.4f} |')
+    if sa.get('robustness'):
+        lines += ['', '| Robustness (degraded test) | clean F1 % | degraded F1 % | drop pp |', '|---|---:|---:|---:|']
+        for n, r in sa['robustness'].items():
+            lines.append(f'| {n} | {100 * r["clean_f1"]:.3f} | {100 * r["aug_f1"]:.3f} | {r["drop_pp"]:+.3f} |')
+    with (OUT / 'results_tables.md').open('a', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
 def table(s, dep):
     lines = ['| Method | F1 % | Precision % | Recall % | Note |', '|---|---:|---:|---:|---|']
     for r in s['literature']:
@@ -139,7 +212,10 @@ def main():
     s = c.read(c.ROOT / 'summary.json'); lock = c.read(c.LOCK)
     dep = c.read(c.ROOT / 'deploy' / 'deploy.json') if (c.ROOT / 'deploy' / 'deploy.json').is_file() else None
     OUT.mkdir(parents=True, exist_ok=True); plt = _plt()
-    data_efficiency(plt, s); subsets(plt, s); robustness(plt, s); cost(plt, s, dep); table(s, dep); qualitative(plt, lock)
+    data_efficiency(plt, s); subsets(plt, s); robustness(plt, s); cost(plt, s, dep); table(s, dep); training_curves(plt, s)
+    if (c.ROOT / 'summary_aug.json').is_file():
+        sa = c.read(c.ROOT / 'summary_aug.json'); augmentation(plt, sa); aug_table(sa)
+    qualitative(plt, lock)
     print(f'PASS: figures and tables in {OUT}', flush=True)
 
 

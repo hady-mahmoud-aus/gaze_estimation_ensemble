@@ -36,7 +36,114 @@ Last updated: 2026-11-28 | Documentation set r76 (local; supersedes VM r73–r75
 - **Grid widening (2026-11-29, B only, before test scoring):** the first fit put all E cue weights on the grid upper bounds. The grid was widened to S ≤1.3, D ≤.6, P ≤.45 (1,428 configurations) and refit on B; the first lock is archived as `lock_grid1.json`. T's choice was unchanged. E still sits on the S and D upper bounds, so the E gain is reported as a lower bound.
 - **D refit fix:** the v0 DINOv2 feature caches had been removed by hygiene. `v1_refit_cues` recomputes features from the v0 target frames, with a gate requiring the v0 head on the recomputed B features to reproduce the v0 D maps.
 - **Status (2026-11-29):** main v1 pipeline complete on the VM through lock, refit, single test scoring, FP16 deployment and figures (`results/v1/{lock,summary}.json`, `deploy/deploy.json`, `figures/`). Results are recorded after review.
-- **Next:** controlled augmentation study (cue models trained with augmentation; `scripts/v1_aug_pipeline.sh`). Its design was fixed before the main test numbers were viewed.
+- **Next:** controlled augmentation study (cue models trained with augmentation; `scripts/v1_aug_pipeline.sh`). Its design was fixed and the run started before the main test numbers were viewed.
+
+### v1 main test results (2026-11-29; official test, 2,021 clips × 8 frames, 8,297 fixation frames, 26 subjects; user console)
+F1 % is adaptive / fixed at the B-locked threshold.
+
+| Config | F1 % | Notes |
+|---|---|---|
+| T (GLC EGTEA) | 45.266 / 45.266 | P 36.73, R 58.96 |
+| T_tta | 45.418 / 45.386 | |
+| T + v0 recipe | 45.928 / 45.928 | S .3, D .05, P .05; no TTA |
+| **T_final (locked)** | **45.846 / 45.818** | P 36.75, R 60.93 |
+| T_final, augmented fitting arm | 45.883 / 45.527 | |
+| E (GLC Ego4D) | 29.207 / 29.207 | |
+| E_tta | 28.846 / 28.846 | |
+| E + v0 recipe | 32.494 / 32.494 | |
+| **E_final (locked)** | **39.357 / 39.291** | |
+| E_final, augmented fitting arm | 38.893 / 38.893 | |
+| S (refit, letterbox fine-tuned) | 24.332 | |
+| S_tta | 22.675 | |
+| D (refit) | 30.236 | |
+| P | 13.447 | |
+
+**Paired subject bootstrap (fixed thresholds, Holm-adjusted):**
+
+| Comparison | Δ pp | 95% CI | Holm p |
+|---|---:|---|---:|
+| T_final vs T | +0.552 | [+0.358, +0.858] | ≈0 |
+| T_final vs T_tta | +0.432 | [+0.378, +0.494] | ≈0 |
+| T + v0 recipe vs T | +0.663 | [+0.572, +0.792] | ≈0 |
+| aug arm vs T_final | −0.291 | [−0.512, −0.006] | .045 |
+| E_final vs E | +10.084 | [+9.005, +11.561] | ≈0 |
+| E_final vs E_tta | +10.445 | | |
+| E + v0 recipe vs E | +3.288 | | |
+| aug arm vs E_final | −0.398 | [−0.629, −0.161] | .003 |
+
+**Diagnostics:**
+- Per-frame oracle: T 53.711, E 48.068.
+- Memorisation, B_clean → test: T 50.824 → 45.266 (−5.56 pp), while E 24.185 → 29.207 (+5.02 pp). With E as a never-exposed control, T's in-sample advantage on B is about 10.6 pp (difference in differences).
+- B_aug lowers T by 1.81 pp and E by 0.80 pp.
+
+**Interpretation:**
+- The T reproduction (45.27) is within 0.5 pp of the published 44.8.
+- The locked T ensemble gives a modest but robust +0.55 pp.
+- The a-priori v0 recipe scores slightly higher on test (45.93), consistent with B fitting under-weighting cues because T is in-sample. It isn't adopted (no test-driven selection).
+- The cross-dataset gain is large: E +10.1 pp, closing about 63% of the E→T gap.
+- Fitting on augmented maps hurts both anchors.
+- Don't claim SOTA: ECOGaze's 45.9 is a causal setting, and Ego-PMOVE is not verified.
+
+**Deployment (per clip of 8 frames, batch 1):**
+
+| Config | Files (AMP → FP16) | Params | Peak alloc | Device memory | Model / E2E | FP16 F1 delta |
+|---|---|---|---|---|---|---|
+| T | 267.8 → 134.0 MiB | 70.2M | 462 → 322 MiB | 811 → 657 MiB | 88 / 151 ms (FP16 85 / 141) | +.003 pp |
+| T_final | 304.3 → 152.4 MiB | 79.7M | 1.55 → 1.40 GiB | about 2.6 GiB | about 383 / 440 ms | −.002 pp |
+| E_final | 388.7 → 194.6 MiB | 101.8M | | | about 400 / 455 ms | +.001 pp |
+
+- The FP16 ensemble's serialized size is smaller than FP32 GLC alone.
+- Latency is about 4.4× GLC, dominated by eight 32-frame ViNet-S windows per clip (not a streaming implementation).
+- FP16 F1 deltas are measured on a 25% test subset.
+
+### v1 augmentation study (2026-11-29; controlled replica; started before the main test numbers were viewed; user console)
+**Design:**
+- Sa: ViNet-S fine-tuned with clip-consistent augmentation, same recipe. B-subset F1 e1 19.329, e2 21.664, e3 22.449 (clean arm e3 23.666). e3 chosen, refit on all 32.
+- Da: DINOv2 head trained on clean + 3 augmented copies per frame.
+- Loglinear locks on B: T S .3 (S TTA); E S 1.3, D .6, P .2.
+- Fusion also fitted on B_clean ∪ B_aug for both cue sets.
+
+**Test results** (F1 %, adaptive / fixed):
+
+| Config | F1 % |
+|---|---|
+| S clean-trained vs aug-trained | 24.332 vs 22.489 |
+| D clean-trained vs aug-trained | 30.236 vs 28.665 |
+| T_final clean cues vs aug cues | 45.846 vs 45.907 |
+| T, clean+aug fit (clean cues / aug cues) | 45.828 / 45.907 |
+| E_final clean cues vs aug cues | 39.357 vs 38.710 |
+| E, clean+aug fit (clean cues / aug cues) | 39.357 / 38.683 |
+
+**Bootstrap (Holm-adjusted):**
+
+| Comparison | Δ pp | 95% CI | Holm p |
+|---|---:|---|---:|
+| Sa vs S | −1.843 | [−2.179, −1.460] | ≈0 |
+| Da vs D | −1.571 | [−2.005, −1.024] | ≈0 |
+| T aug cues vs clean cues | +0.027 | [−0.028, +0.090] | .83 |
+| T aug cues vs T | +0.579 | | ≈0 |
+| E aug cues vs clean cues | −0.662 | [−0.912, −0.473] | ≈0 |
+| E aug cues vs E | +9.423 | | ≈0 |
+
+The clean+aug fit is not significant for either cue set (|Δ| ≤ .12 pp).
+
+**Degraded-test drops (pp, clean → augmented test, common frames):**
+
+| Config | Drop |
+|---|---:|
+| T | 1.255 |
+| T_final, clean cues | 1.235 |
+| T_final, aug cues | 1.152 |
+| E | 0.668 |
+| E_final, clean cues | 1.108 |
+| E_final, aug cues | 0.336 |
+
+**Interpretation:**
+- Training the cue models with this augmentation lowers their clean-test accuracy (S −1.8, D −1.6 pp). It leaves the T ensemble unchanged and lowers the E ensemble by 0.66 pp.
+- It improves robustness to degradation: the E ensemble's drop shrinks from 1.11 to 0.34 pp.
+- Caveat: the degraded test uses the same augmentation family as training, so it's an in-distribution robustness check.
+- Plausible cause (hypothesis, not tested): geometric augmentation (flip, shift, rotation) dilutes the EGTEA spatial gaze bias the cue models learn.
+- Fusion-level augmentation (fitting on clean+aug maps) has no significant effect.
 
 ## Objective, hypotheses and decision rules
 Test whether complementary gaze cues improve over the strongest same-protocol singleton within 8 GB inference VRAM (target 7 GB); study augmentation, fusion, ablation, transfer and compression. Three-day sprint; paper, reproducible repo and demo.
@@ -180,7 +287,15 @@ P+ST FP16 reduces serialized size49.93%, runtime state49.97%, peak allocation22.
 - [He et al. 2016](https://doi.org/10.1109/CVPR.2016.90) residual identity; [Kümmerer et al. 2018](https://doi.org/10.1007/978-3-030-01270-0_47) metric-specific readout; [Zhao et al. 2019](https://openaccess.thecvf.com/content_ICCV_2019/html/Zhao_Optimizing_the_F-Measure_for_Threshold-Free_Salient_Object_Detection_ICCV_2019_paper.html) and [Narasimhan et al. 2015](https://proceedings.mlr.press/v37/narasimhana15.html) F-measure optimization; [Hinton 2002](https://doi.org/10.1162/089976602760128018) geometric combination; [Tavakoli et al. 2019](https://doi.org/10.1109/WACV.2019.00035) manipulation cues; [Linardos et al. 2021](https://openaccess.thecvf.com/content/ICCV2021/html/Linardos_DeepGaze_IIE_Calibrated_Prediction_in_and_Out-of-Domain_for_State-of-the-Art_Saliency_ICCV_2021_paper.html) calibrated saliency; [Jitkrittum et al. 2023](https://proceedings.neurips.cc/paper_files/paper/2023/hash/1f09e1ee5035a4c3fe38a5681cae5815-Abstract-Conference.html) cascade deferral. [GazeFlow](https://github.com/zhaosheng-thu/GazeFlow) and [ECOGaze](https://openaccess.thecvf.com/content/CVPR2026W/GAZE/html/Li_How_Much_Future_Helps_A_Controlled_Study_of_Future-Privileged_Supervision_CVPRW_2026_paper.html) deferred; no directly comparable literature numbers.
 
 ## Registry and deliverables
-`EXPERIMENTS.csv`: 199 unique runs, r43 (2026-11-28), SHA-256 `f0246f2f630229fddb8c17e63c21297af2f844f593608a4f045c959ff1bb15f2`. F1 percentage rounded to 3 decimals; blanks unavailable/not applicable. Legacy selections retained as such; re-selection last checkpoints are candidates, not necessarily winners. Seed refers to run/cache. Adapted vs selected cache families differ; anchored rows are epoch-zero winners; weighted/geometric registry records winners, full grids in VM JSON. E has 18 new rows (controls already registered), router 32 fixed policies. D adds four initial rows (standalone and three TD candidates), three replacement/addition rows and eleven prior-screen rows; incumbent controls not duplicated. Both replacement and prior JSONs inspected; these 14 rows marked complete. Motion adds eight complete rows; five controls not duplicated, full JSON inspected. Object adds eight complete rows; five controls not duplicated, full JSON verified. Final selection adds two new FP32 subsets and ten AMP candidates; DT .05 duplicates historical TD .05, other FP32 controls reproduced and not duplicated. Full summary verified. Locked EGTEA v3 adds five AMP test rows; registry F1 columns for these rows use fixed validation thresholds, adaptive values separately preserved in JSON. Compression v1 adds four scored T/P+T FP16 and INT8-storage validation rows at locked thresholds; repeated AMP controls, failed S candidates and four-input CPU probe excluded. BatchNorm-safe follow-up adds six scored S-dependent compressed validation rows; reused T/P+T excluded. Oracle diagnostics and synthetic smoke excluded. Evidence paths VM-relative; historical binary deletions do not erase numerical evidence.
+`EXPERIMENTS.csv`: 229 unique runs, r45 (2026-11-29), SHA-256 `bae37d7f91016485123bdd4648873974fbffcb26af458d0dc81eec4637f05b27`. v1 adds 30 rows:
+- 14 `v1/test/*` rows: GLC-protocol official test. The minmax column holds fixed-threshold F1 at the B-locked threshold; adaptive values are in `results/v1/summary.json`, and legacy probability F1 is not computed in v1.
+- 5 `v1/s_choice/*` B-subset rows.
+- 8 `v1/test_aug_study/*` rows (`results/v1/summary_aug.json`).
+- 3 `v1/s_choice_aug/*` rows.
+
+Subset, data-efficiency and learned-fusion rows stay in the summary JSON and are not duplicated here.
+
+v0 notes below are historical. F1 percentage rounded to 3 decimals; blanks unavailable/not applicable. Legacy selections retained as such; re-selection last checkpoints are candidates, not necessarily winners. Seed refers to run/cache. Adapted vs selected cache families differ; anchored rows are epoch-zero winners; weighted/geometric registry records winners, full grids in VM JSON. E has 18 new rows (controls already registered), router 32 fixed policies. D adds four initial rows (standalone and three TD candidates), three replacement/addition rows and eleven prior-screen rows; incumbent controls not duplicated. Both replacement and prior JSONs inspected; these 14 rows marked complete. Motion adds eight complete rows; five controls not duplicated, full JSON inspected. Object adds eight complete rows; five controls not duplicated, full JSON verified. Final selection adds two new FP32 subsets and ten AMP candidates; DT .05 duplicates historical TD .05, other FP32 controls reproduced and not duplicated. Full summary verified. Locked EGTEA v3 adds five AMP test rows; registry F1 columns for these rows use fixed validation thresholds, adaptive values separately preserved in JSON. Compression v1 adds four scored T/P+T FP16 and INT8-storage validation rows at locked thresholds; repeated AMP controls, failed S candidates and four-input CPU probe excluded. BatchNorm-safe follow-up adds six scored S-dependent compressed validation rows; reused T/P+T excluded. Oracle diagnostics and synthetic smoke excluded. Evidence paths VM-relative; historical binary deletions do not erase numerical evidence.
 
 | Criterion | Weight | Evidence required |
 |---|---:|---|

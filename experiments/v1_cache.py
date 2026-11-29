@@ -21,20 +21,21 @@ def model_for(branch, stage, device):
     if branch in c.ANCHORS:
         ck = c.anchor_checkpoint(branch)
         return c.build_anchor(branch).to(device), dict(checkpoint=str(ck), checkpoint_sha256=c.sha(ck))
-    if branch == 'S':
-        variant, path = c.s_model_for(stage)
-        return c.build_s(variant, path).to(device), dict(variant=variant, state=str(path) if path else None,
-                                                          state_sha256=c.sha(path) if path else None, choice_sha256=c.sha(c.S_CHOICE))
-    if branch == 'D':
-        head = c.d_head_for(stage); model, info = c.build_d(head)
-        return model.to(device), dict(head=str(head), head_sha256=c.sha(head), **info)
+    cues = 'aug' if branch in ('Sa', 'Da') else 'clean'
+    if branch in ('S', 'Sa'):
+        variant, path = c.s_model_for(stage, cues)
+        return c.build_s(variant, path).to(device), dict(variant=variant, cues=cues, state=str(path) if path else None,
+                                                          state_sha256=c.sha(path) if path else None, choice_sha256=c.sha(c.cue_cfg(cues)['choice']))
+    if branch in ('D', 'Da'):
+        head = c.d_head_for(stage, cues); model, info = c.build_d(head)
+        return model.to(device), dict(head=str(head), head_sha256=c.sha(head), cues=cues, **info)
     raise ValueError(branch)
 
 
 def branch_maps(branch, model, sample, device):
     if branch in c.ANCHORS:
         return c.anchor_maps(model, sample, device)
-    if branch == 'S':
+    if branch in ('S', 'Sa'):
         return c.s_maps(model, sample, device)
     return c.d_maps(model, sample, device), None
 
@@ -49,7 +50,7 @@ def cache(branch, set_name):
     c.require(not (out / f'{branch}_complete.json').exists(), f'{set_name}/{branch} already complete; preserve it')
     seed_experiment(42); device = torch.device('cuda')
     model, info = model_for(branch, stage, device)
-    flip = branch != 'D'
+    flip = branch not in ('D', 'Da')
     config = dict(branch=branch, set=set_name, stage=stage, split=split, rows=n, split_sha256=hashes[split], augment_seed=aug, set_code=code,
                   protocol='GLC upstream: first 64 frames, 8 at linspace(0,63,8).long(), all scored; S causal 32-frame windows',
                   flip_tta=flip, model=info, script_sha256=c.sha(__file__), dataset_sha256=c.sha('datasets/egtea_v1.py'),
@@ -160,9 +161,12 @@ def deploy(n_profile=24, warmup=4):
         return m.eval().requires_grad_(False), size
 
     def components(models, sample, need):
+        from datasets.egtea_v1 import glc_input
         comp = {}
-        if 'A' in need:
+        if 'Af' in need:
             a, af = c.anchor_maps(models['A'], sample, device); comp['A'], comp['Af'] = a, af
+        elif 'A' in need:   # no anchor flip pass when the spec does not use it (keeps timing honest)
+            comp['A'] = c._amp(models['A'].predict_clip, glc_input(sample).to(device))[0].cpu(); comp['Af'] = comp['A']
         if need & {'S', 'Sf'}:
             s, sf = c.s_maps(models['S'], sample, device, flip='Sf' in need); comp['S'], comp['Sf'] = s, sf if sf is not None else s
         if 'D' in need:
@@ -236,7 +240,7 @@ def self_test():
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('stage', choices=['self-test', 'smoke', 'cache', 'deploy'])
-    p.add_argument('--branch', choices=['T', 'E', 'S', 'D']); p.add_argument('--set', dest='set_name', choices=list(c.SETS))
+    p.add_argument('--branch', choices=['T', 'E', 'S', 'D', 'Sa', 'Da']); p.add_argument('--set', dest='set_name', choices=list(c.SETS))
     a = p.parse_args(); torch.set_num_threads(2)
     if a.stage == 'cache':
         c.require(a.branch and a.set_name, '--branch and --set are required for cache')

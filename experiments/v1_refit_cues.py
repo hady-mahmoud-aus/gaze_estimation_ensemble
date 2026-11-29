@@ -106,5 +106,72 @@ def main():
     print('PASS: D and P refit on all 32 training subjects', flush=True)
 
 
+K_AUG = 3   # augmented copies per training frame, plus the clean copy (training set x4)
+
+
+def main_aug():
+    """Augmentation-study arm for D: the same v0 head recipe trained on clean + K_AUG augmented copies of every
+    v0 target frame (ClipAugment family, deterministic draws). Two heads: A only (used on slice B) and A+B (used on test)."""
+    from datasets.egtea import gaze_map
+    from datasets.egtea_v1 import augment_clip
+    from experiments.screen_dinov2 import reference, SpatialHead
+    from utils.experiment import seed_experiment, training_kl
+    cfg = c.cue_cfg('aug'); out = Path(cfg['d_b']).parent; out.mkdir(parents=True, exist_ok=True)
+    c.require(not Path(cfg['d_b']).exists() and not Path(cfg['d_test']).exists(), 'Augmented D heads exist; preserve them')
+    c.check_partition(); tr, va = reference('train'), reference('val')
+    seed_experiment(42); device = torch.device('cuda')
+    model, info = c.build_d(c.D_HEAD_V0); model = model.to(device)
+    n_total = (len(tr.fixations) + len(va.fixations)) * (K_AUG + 1)
+    feats = np.lib.format.open_memmap(out / 'features.npy', mode='w+', dtype=np.float16, shape=(n_total, 384, 18, 18))
+    heat = np.zeros((n_total, 1, 64, 64), np.float32); part = np.zeros(n_total, np.int8); ok = np.zeros(n_total, bool)
+    k = 0
+    with torch.inference_mode():
+        for p_code, cache in ((0, tr), (1, va)):
+            with (cache.path / 'samples.csv').open(newline='') as f:
+                rows = list(csv.DictReader(f))
+            for n, i in enumerate(cache.fixations):
+                r = rows[int(i)]; c.require(int(r['row']) == int(i), 'Manifest order mismatch')
+                frame = target_frame(r['clip_id'], r['frame_id'])
+                xy = np.asarray(cache.gaze_xy[int(i)], np.float32)
+                batch, targets = [frame], [torch.from_numpy(np.asarray(cache.heatmaps[int(i)]))]
+                valid = [True]
+                for copy in range(1, K_AUG + 1):
+                    rng = np.random.default_rng(np.random.SeedSequence([c.AUG_SEED, 9, p_code, int(i), copy]))
+                    f2, nxy, nv = augment_clip(frame[None].clone(), xy[None], np.array([True]), rng)
+                    batch.append(f2[0]); valid.append(bool(nv[0]))
+                    targets.append(gaze_map(nxy[0], True) if nv[0] else torch.zeros(1, 64, 64))
+                x = torch.stack(batch)[:, None].to(device)              # [K+1,1,3,256,256]
+                fe = model.features(x).half().cpu().numpy()
+                for j in range(K_AUG + 1):
+                    feats[k] = fe[j]; heat[k] = targets[j].numpy(); part[k] = p_code; ok[k] = valid[j]; k += 1
+                if (n + 1) % 500 == 0 or n + 1 == len(cache.fixations):
+                    print(f'{"AB"[p_code]} augmented features {n + 1}/{len(cache.fixations)}', flush=True)
+    feats.flush(); c.require(k == n_total, 'Feature count mismatch'); del model; torch.cuda.empty_cache()
+    X = np.load(out / 'features.npy', mmap_mode='r')
+
+    def train(mask, path, tag):
+        idx = torch.from_numpy(np.flatnonzero(mask)); seed_experiment(42)
+        head = SpatialHead().to(device); opt = torch.optim.AdamW(head.parameters(), lr=.001, weight_decay=.01)
+        rng = torch.Generator().manual_seed(44); history = []
+        for epoch in range(1, D_EPOCHS + 1):
+            head.train(); total = 0.
+            for b in idx[torch.randperm(len(idx), generator=rng)].split(32):
+                bi = np.sort(b.numpy())
+                x = torch.from_numpy(np.asarray(X[bi], np.float32)).to(device); y = torch.from_numpy(heat[bi]).to(device)
+                opt.zero_grad(set_to_none=True); loss = training_kl(head(x), y)
+                c.require(bool(torch.isfinite(loss)), 'Nonfinite loss'); loss.backward(); opt.step(); total += loss.item() * len(bi)
+            history.append(dict(epoch=epoch, train_kl=total / len(idx))); print(f'{tag} epoch {epoch}/{D_EPOCHS} KL {total / len(idx):.5f}', flush=True)
+        torch.save(dict(head_state=head.state_dict(), epoch=D_EPOCHS, recipe=f'v0 SpatialHead recipe, 8 epochs, clean + {K_AUG} augmented copies'), path)
+        return dict(samples=int(len(idx)), history=history, sha256=c.sha(path))
+    res_a = train(ok & (part == 0), Path(cfg['d_b']), 'D-aug A only')
+    res_all = train(ok, Path(cfg['d_test']), 'D-aug all 32')
+    c.save(out / 'complete.json', dict(k_aug=K_AUG, total_rows=n_total, valid_rows=int(ok.sum()), head_A=res_a, head_all32=res_all,
+                                       dinov2=info, script_sha256=c.sha(__file__)))
+    print('PASS: augmented D heads (A only and all 32)', flush=True)
+
+
 if __name__ == '__main__':
-    torch.set_num_threads(2); main()
+    import argparse
+    p = argparse.ArgumentParser(description=__doc__); p.add_argument('--augment', action='store_true')
+    a = p.parse_args(); torch.set_num_threads(2)
+    main_aug() if a.augment else main()

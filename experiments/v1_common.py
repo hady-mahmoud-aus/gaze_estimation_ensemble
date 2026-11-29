@@ -120,25 +120,38 @@ def build_d(head_path):
     return FrozenVisualGaze(backbone, head).eval().requires_grad_(False), info
 
 
-def s_choice():
-    require(S_CHOICE.is_file(), f'Missing {S_CHOICE}; run experiments.v1_train_s run first')
-    return read(S_CHOICE)
+def cue_cfg(cues='clean'):
+    """Cue-model sets: 'clean' (main results) and 'aug' (S and D trained with augmentation; augmentation study)."""
+    if cues == 'clean':
+        return dict(S='S', D='D', choice=S_CHOICE, s_refit=S_REFIT, d_b=D_HEAD_V0, d_test=D_REFIT, lock=LOCK,
+                    fusion=ROOT / 'fusion', summary=ROOT / 'summary.json')
+    if cues == 'aug':
+        return dict(S='Sa', D='Da', choice=ROOT / 's_finetune_aug' / 'choice.json', s_refit=ROOT / 's_refit_aug' / 'S.pt',
+                    d_b=ROOT / 'refit_aug' / 'D_head_A.pt', d_test=ROOT / 'refit_aug' / 'D_head_all32.pt',
+                    lock=ROOT / 'lock_augcues.json', fusion=ROOT / 'fusion_augcues', summary=ROOT / 'summary_augcues.json')
+    raise ValueError(cues)
 
 
-def s_model_for(stage):
+def s_choice(cues='clean'):
+    path = cue_cfg(cues)['choice']
+    require(Path(path).is_file(), f'Missing {path}; run experiments.v1_train_s run' + (' --augment' if cues == 'aug' else '') + ' first')
+    return read(path)
+
+
+def s_model_for(stage, cues='clean'):
     """stage 'B': A-trained/frozen choice; stage 'test': refit (all 32) if fine-tuned."""
-    c = s_choice()
+    c, cfg = s_choice(cues), cue_cfg(cues)
     if c['variant'] != 'finetuned':
         return c['variant'], None
-    path = Path(c['state']) if stage == 'B' else S_REFIT
+    path = Path(c['state']) if stage == 'B' else Path(cfg['s_refit'])
     require(path.is_file(), f'Missing S state {path}' + ('' if stage == 'B' else '; run experiments.v1_train_s refit'))
     return 'finetuned', path
 
 
-def d_head_for(stage):
-    path = D_HEAD_V0 if stage == 'B' else D_REFIT
+def d_head_for(stage, cues='clean'):
+    cfg = cue_cfg(cues); path = Path(cfg['d_b'] if stage == 'B' else cfg['d_test'])
     require(path.is_file(), f'Missing D head {path}')
-    if stage == 'B':
+    if stage == 'B' and cues == 'clean':
         require(sha(path) == D_HEAD_V0_SHA, 'v0 D head changed')
     return path
 
