@@ -145,6 +145,16 @@ The clean+aug fit is not significant for either cue set (|Δ| ≤ .12 pp).
 - Plausible cause (hypothesis, not tested): geometric augmentation (flip, shift, rotation) dilutes the EGTEA spatial gaze bias the cue models learn.
 - Fusion-level augmentation (fitting on clean+aug maps) has no significant effect.
 
+### v1 figure/table review (2026-11-29, from the downloaded `results/v1/figures/`)
+- **Subset ablation (test adaptive F1 gain, weights refit on B):**
+  - T: +S .58, +D .27, +P .21, +S+D+P .64.
+  - E: +S 8.66, +D 4.94, **+P only 1.21**, +S+D 10.20.
+  - So the transfer gain comes from the content cues, not the spatial prior.
+- **Data efficiency:** fitting on 2 B subjects reaches the full gain for both anchors. With 1 subject, E is unstable (32.7–39.4).
+- **Learned fusion on test (mean of 3 seeds):** all below T alone for the T anchor (best anchored KL+softF1 43.53 vs 45.27). E best is 31.24 vs loglinear 39.36. This agrees with the B CV choice.
+- **Degraded test, absolute F1:** aug-trained-cue ensembles are slightly better (T 44.82 vs 44.68; E 38.54 vs 38.41).
+- **Figure fixes:** label overlaps in the cost, robustness and data-efficiency figures. The qualitative figure is rebuilt: one frame per clip, peak-only overlays, S/D cue columns, and one figure per anchor.
+
 ## Objective, hypotheses and decision rules
 Test whether complementary gaze cues improve over the strongest same-protocol singleton within 8 GB inference VRAM (target 7 GB); study augmentation, fusion, ablation, transfer and compression. Three-day sprint; paper, reproducible repo and demo.
 - **Locked (2026-11-27):** defer ablation until full ensemble exceeds both published GLC-MViT 44.80% ([Lai et al.](https://doi.org/10.1007/s11263-023-01879-7)) and strongest same-protocol singleton on validation. Time-box optimization; discuss any gate relaxation with user. If singleton wins, report negative result and retain best multi-model subset for analysis.

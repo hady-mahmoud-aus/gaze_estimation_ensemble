@@ -34,11 +34,11 @@ def data_efficiency(plt, s):
         ax.plot(ks, mean, color=COLOR[a], lw=2, marker='o', ms=6, label=NAME[a])
         base = 100 * s['rows'][a]['adaptive_f1']
         ax.axhline(base, color=COLOR[a], lw=1, ls='--')
-        ax.annotate(f'{a} alone {base:.1f}', (ks[-1], base), xytext=(4, -10), textcoords='offset points', color=INK2, fontsize=8)
+        ax.annotate(f'{a} alone {base:.1f}', (ks[0], base), xytext=(0, 4), textcoords='offset points', color=INK2, fontsize=8)
         ax.annotate(f'{mean[-1]:.1f}', (ks[-1], mean[-1]), xytext=(6, 2), textcoords='offset points', color=INK, fontsize=9)
     ax.set_xticks([1, 2, 4, 6]); ax.set_xlabel('Training subjects used to fit the fusion (slice B)')
     ax.set_ylabel('Test F1 (%)'); ax.set_title('Fitting-data efficiency (band: range over subject subsets)', color=INK, fontsize=10, loc='left')
-    ax.legend(loc='lower right', fontsize=8); fig.tight_layout(); fig.savefig(OUT / 'data_efficiency.png'); plt.close(fig)
+    ax.legend(loc='center right', fontsize=8); ax.margins(y=.08); fig.tight_layout(); fig.savefig(OUT / 'data_efficiency.png'); plt.close(fig)
 
 
 def subsets(plt, s):
@@ -61,17 +61,20 @@ def subsets(plt, s):
 def robustness(plt, s):
     if not s.get('robustness'):
         return
-    fig, axes = plt.subplots(1, 2, figsize=(9, 3.2))
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.2))
+    label = {'': 'alone', '_tta': '+ flip averaging', '+v0_recipe': '+ cues, v0 weights', '_final': 'ensemble (locked)',
+             '_final_aug_arm': 'ensemble, fusion fit on aug. maps'}
     for ax, a in zip(axes, c.ANCHORS):
         names = [n for n in s['robustness'] if n == a or n.startswith(a + '_') or n.startswith(a + '+')]
         drops = [s['robustness'][n]['drop_pp'] for n in names]
         ax.barh(range(len(names)), drops, color=COLOR[a], height=.6)
-        ax.set_yticks(range(len(names))); ax.set_yticklabels(names, fontsize=8)
+        ax.set_yticks(range(len(names))); ax.set_yticklabels([f'{a} {label.get(n[len(a):], n)}' for n in names], fontsize=8)
         for i, d in enumerate(drops):
             ax.annotate(f'{d:.2f}', (max(d, 0), i), xytext=(3, 0), textcoords='offset points', va='center', fontsize=8, color=INK)
         ax.margins(x=.25); ax.xaxis.set_major_locator(plt.MaxNLocator(5)); ax.axvline(0, color=INK2, lw=1)
-        ax.set_xlabel('F1 drop on degraded test video (pp; lower is more robust)'); ax.set_title(NAME[a], color=INK, fontsize=10, loc='left')
+        ax.set_xlabel('F1 drop on degraded video (pp)'); ax.set_title(NAME[a], color=INK, fontsize=10, loc='left')
         ax.grid(axis='y', visible=False)
+    fig.suptitle('Robustness: F1 lost when test video is degraded (lower is more robust)', x=.01, ha='left', color=INK, fontsize=10)
     fig.tight_layout(); fig.savefig(OUT / 'robustness.png'); plt.close(fig)
 
 
@@ -79,42 +82,75 @@ def cost(plt, s, dep):
     if not dep:
         return
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), sharey=True)
-    row = {'T': 'T', 'T_final': 'T_final', 'E_final': 'E_final'}
+    display = {'T': 'GLC alone', 'T_final': 'GLC ensemble', 'E_final': 'Ego4D-GLC ensemble'}
     for key, e in dep['configs'].items():
         name, fmt = key.split(':'); a = 'E' if name.startswith('E') else 'T'
-        f1 = 100 * s['rows'][row[name]]['adaptive_f1'] + (e.get('subset_delta_fixed_pp', 0.) if fmt == 'fp16' else 0.)
-        for ax, x in zip(axes, (e['model_ms_mean'], e['total_file_mib'])):
+        f1 = 100 * s['rows'][name]['adaptive_f1'] + (e.get('subset_delta_fixed_pp', 0.) if fmt == 'fp16' else 0.)
+        for k, (ax, x) in enumerate(zip(axes, (e['model_ms_mean'], e['total_file_mib']))):
             ax.scatter([x], [f1], s=60, color=COLOR[a] if fmt == 'fp16' else 'white', edgecolor=COLOR[a], linewidth=2, zorder=3)
-            ax.annotate(f'{name} {fmt}', (x, f1), xytext=(6, 4), textcoords='offset points', fontsize=8, color=INK)
+            if fmt == 'fp16' or k == 1:      # AMP and FP16 overlap in time, so label the pair once there
+                ax.annotate(display[name] if k == 0 else fmt.upper(), (x, f1), xytext=(6, 5), textcoords='offset points', fontsize=8, color=INK)
+    for ax in axes:
+        ax.margins(x=.15, y=.12)
     axes[0].set_xlabel('GPU time per clip, 8 frames (ms)'); axes[1].set_xlabel('Serialized weights (MiB)'); axes[0].set_ylabel('Test F1 (%)')
-    fig.suptitle('Accuracy vs deployment cost (hollow = FP32 weights + AMP, filled = FP16 weights; FP16 F1 = AMP F1 + subset delta)',
-                 x=.01, ha='left', color=INK, fontsize=9)
+    fig.suptitle('Accuracy vs deployment cost (hollow = FP32 weights + AMP, filled = FP16 weights)', x=.01, ha='left', color=INK, fontsize=10)
     fig.tight_layout(); fig.savefig(OUT / 'f1_vs_cost.png'); plt.close(fig)
 
 
-def qualitative(plt, lock, n_each=4):
-    from datasets.egtea_v1 import EGTEAProtocol
+def _video_frame(ds, clip, pos):
+    sample = ds[clip]
+    return sample['frames'][sample['scored'][pos]].permute(1, 2, 0).numpy()
+
+
+def _overlay(ax, img, m):
+    """Frame with the map drawn only where it is high (alpha follows the map), so the scene stays visible."""
+    from matplotlib import cm
+    up = torch.nn.functional.interpolate(m[None, None].float(), (256, 256), mode='bilinear', align_corners=False)[0, 0].numpy()
+    norm = up / max(float(up.max()), 1e-12); rgba = cm.inferno(norm); rgba[..., 3] = np.clip(norm, 0, 1) ** 1.5 * .9
+    ax.imshow(img); ax.imshow(rgba)
+
+
+def qualitative(plt, lock, n_each=4, frame_fn=None):
+    """Per anchor: largest per-frame F1 gains and losses of the locked ensemble vs the anchor alone, one frame per clip.
+    Columns: frame + true gaze, anchor alone, ViNet-S, DINOv2 head, ensemble."""
     from experiments import v1_fusion as fu
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    data = fu.SetData('test_clean'); P, _ = c.p_map_for('test'); comp = data.components('T', P)
-    base, fin = fu.spec_maps(lock['anchor_alone']['T'], comp, device), fu.spec_maps(lock['final']['T'], comp, device)
-    j = fu.th_index(lock['final']['T']['threshold'])
-    f = lambda m: (lambda pr: (2 * pr[:, j, 0] * pr[:, j, 1] / (pr[:, j, 0] + pr[:, j, 1] + c.EPS)).numpy())(fu.frame_pr(m, data, device)[0])
-    gain = f(fin) - f(base); order = np.argsort(gain); picks = list(order[::-1][:n_each]) + list(order[:n_each])
-    ds = EGTEAProtocol(c.split_rows('test'))
-    fig, axes = plt.subplots(len(picks), 3, figsize=(6.6, 2.2 * len(picks)))
-    for r, k in enumerate(picks):
-        clip, pos = int(data.flat[k] // 8), int(data.flat[k] % 8); sample = ds[clip]
-        img = sample['frames'][sample['scored'][pos]].permute(1, 2, 0).numpy(); xy = data.xy[k].numpy() * 256
-        for col, (title, m) in enumerate((('frame + gaze', None), ('GLC alone', base[k]), ('ensemble', fin[k]))):
-            ax = axes[r, col]; ax.imshow(img); ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
-            if m is not None:
-                ax.imshow(torch.nn.functional.interpolate(m[None, None], (256, 256), mode='bilinear')[0, 0].numpy(), cmap='Blues', alpha=.6)
-            ax.plot(*xy, marker='+', ms=12, mew=2, color='#f47230')
-            if r == 0:
-                ax.set_title(title, fontsize=9, color=INK)
-        axes[r, 0].set_ylabel(f'{"gain" if r < n_each else "loss"} {gain[k]:+.2f}', fontsize=8, color=INK2)
-    fig.tight_layout(); fig.savefig(OUT / 'qualitative_T.png'); plt.close(fig)
+    data = fu.SetData('test_clean'); P, _ = c.p_map_for('test')
+    if frame_fn is None:
+        from datasets.egtea_v1 import EGTEAProtocol
+        ds = EGTEAProtocol(c.split_rows('test')); frame_fn = lambda clip, pos: _video_frame(ds, clip, pos)
+    for a in c.ANCHORS:
+        comp = data.components(a, P); alone, final = lock['anchor_alone'][a], lock['final'][a]
+        base, fin = fu.spec_maps(alone, comp, device), fu.spec_maps(final, comp, device)
+
+        def frame_f1(maps, spec):
+            pr = fu.frame_pr(maps, data, device)[0]; j = fu.th_index(spec['threshold'])
+            return (2 * pr[:, j, 0] * pr[:, j, 1] / (pr[:, j, 0] + pr[:, j, 1] + c.EPS)).numpy()
+        gain = frame_f1(fin, final) - frame_f1(base, alone); order = np.argsort(gain)
+        picks, seen = [], set()
+        for k in list(order[::-1]) + list(order):          # best gains first, then worst losses; one frame per clip
+            clip = int(data.flat[k] // 8)
+            if clip in seen or (len(picks) < n_each and gain[k] <= 0) or (len(picks) >= n_each and gain[k] >= 0):
+                continue
+            picks.append(int(k)); seen.add(clip)
+            if len(picks) == 2 * n_each:
+                break
+        cols = (('frame + true gaze', None), (f'{a} alone', base), ('ViNet-S cue', comp['S']), ('DINOv2 cue', comp['D']), ('ensemble', fin))
+        fig, axes = plt.subplots(len(picks), len(cols), figsize=(2.1 * len(cols), 2.15 * len(picks)), squeeze=False)
+        for r, k in enumerate(picks):
+            img = frame_fn(int(data.flat[k] // 8), int(data.flat[k] % 8)); xy = data.xy[k].numpy() * 256
+            for col, (title, maps) in enumerate(cols):
+                ax = axes[r, col]
+                if maps is None:
+                    ax.imshow(img)
+                else:
+                    _overlay(ax, img, maps[k])
+                ax.plot(*xy, marker='+', ms=13, mew=2.5, color='#00b894'); ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
+                if r == 0:
+                    ax.set_title(title, fontsize=9, color=INK)
+            axes[r, 0].set_ylabel(f'{"gain" if gain[k] > 0 else "loss"} {100 * gain[k]:+.0f} pp', fontsize=8, color=INK2)
+        fig.suptitle(f'{NAME[a]}: largest per-frame F1 gains (top) and losses (bottom); + = true gaze', x=.01, ha='left', color=INK, fontsize=10)
+        fig.tight_layout(rect=(0, 0, 1, .985)); fig.savefig(OUT / f'qualitative_{a}.png', dpi=130); plt.close(fig)
 
 
 def training_curves(plt, s):
