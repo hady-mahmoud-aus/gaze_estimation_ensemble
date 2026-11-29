@@ -34,7 +34,7 @@ def data_efficiency(plt, s):
         ax.plot(ks, mean, color=COLOR[a], lw=2, marker='o', ms=6, label=NAME[a])
         base = 100 * s['rows'][a]['adaptive_f1']
         ax.axhline(base, color=COLOR[a], lw=1, ls='--')
-        ax.annotate(f'{a} alone {base:.1f}', (ks[0], base), xytext=(0, 4), textcoords='offset points', color=INK2, fontsize=8)
+        ax.annotate(f'{a} alone {base:.1f}', (ks[-1], base), xytext=(0, -11), textcoords='offset points', color=INK2, fontsize=8, ha='right')
         ax.annotate(f'{mean[-1]:.1f}', (ks[-1], mean[-1]), xytext=(6, 2), textcoords='offset points', color=INK, fontsize=9)
     ax.set_xticks([1, 2, 4, 6]); ax.set_xlabel('Training subjects used to fit the fusion (slice B)')
     ax.set_ylabel('Test F1 (%)'); ax.set_title('Fitting-data efficiency (band: range over subject subsets)', color=INK, fontsize=10, loc='left')
@@ -89,7 +89,8 @@ def cost(plt, s, dep):
         for k, (ax, x) in enumerate(zip(axes, (e['model_ms_mean'], e['total_file_mib']))):
             ax.scatter([x], [f1], s=60, color=COLOR[a] if fmt == 'fp16' else 'white', edgecolor=COLOR[a], linewidth=2, zorder=3)
             if fmt == 'fp16' or k == 1:      # AMP and FP16 overlap in time, so label the pair once there
-                ax.annotate(display[name] if k == 0 else fmt.upper(), (x, f1), xytext=(6, 5), textcoords='offset points', fontsize=8, color=INK)
+                off = (6, -13) if name == 'T' else (6, 5)    # GLC alone sits just below the ensemble: label it underneath
+                ax.annotate(display[name] if k == 0 else fmt.upper(), (x, f1), xytext=off, textcoords='offset points', fontsize=8, color=INK)
     for ax in axes:
         ax.margins(x=.15, y=.12)
     axes[0].set_xlabel('GPU time per clip, 8 frames (ms)'); axes[1].set_xlabel('Serialized weights (MiB)'); axes[0].set_ylabel('Test F1 (%)')
@@ -119,6 +120,7 @@ def qualitative(plt, lock, n_each=4, frame_fn=None):
     if frame_fn is None:
         from datasets.egtea_v1 import EGTEAProtocol
         ds = EGTEAProtocol(c.split_rows('test')); frame_fn = lambda clip, pos: _video_frame(ds, clip, pos)
+    chosen = {}
     for a in c.ANCHORS:
         comp = data.components(a, P); alone, final = lock['anchor_alone'][a], lock['final'][a]
         base, fin = fu.spec_maps(alone, comp, device), fu.spec_maps(final, comp, device)
@@ -128,13 +130,15 @@ def qualitative(plt, lock, n_each=4, frame_fn=None):
             return (2 * pr[:, j, 0] * pr[:, j, 1] / (pr[:, j, 0] + pr[:, j, 1] + c.EPS)).numpy()
         gain = frame_f1(fin, final) - frame_f1(base, alone); order = np.argsort(gain)
         picks, seen = [], set()
-        for k in list(order[::-1]) + list(order):          # best gains first, then worst losses; one frame per clip
-            clip = int(data.flat[k] // 8)
-            if clip in seen or (len(picks) < n_each and gain[k] <= 0) or (len(picks) >= n_each and gain[k] >= 0):
-                continue
-            picks.append(int(k)); seen.add(clip)
-            if len(picks) == 2 * n_each:
-                break
+        for candidates, keep in ((order[::-1], lambda g: g > 0), (order, lambda g: g < 0)):   # largest gains, then largest losses
+            taken = 0
+            for k in candidates:
+                clip = int(data.flat[k] // 8)
+                if clip in seen or not keep(gain[k]):
+                    continue
+                picks.append(int(k)); seen.add(clip); taken += 1
+                if taken == n_each:
+                    break
         cols = (('frame + true gaze', None), (f'{a} alone', base), ('ViNet-S cue', comp['S']), ('DINOv2 cue', comp['D']), ('ensemble', fin))
         fig, axes = plt.subplots(len(picks), len(cols), figsize=(2.1 * len(cols), 2.15 * len(picks)), squeeze=False)
         for r, k in enumerate(picks):
@@ -151,6 +155,8 @@ def qualitative(plt, lock, n_each=4, frame_fn=None):
             axes[r, 0].set_ylabel(f'{"gain" if gain[k] > 0 else "loss"} {100 * gain[k]:+.0f} pp', fontsize=8, color=INK2)
         fig.suptitle(f'{NAME[a]}: largest per-frame F1 gains (top) and losses (bottom); + = true gaze', x=.01, ha='left', color=INK, fontsize=10)
         fig.tight_layout(rect=(0, 0, 1, .985)); fig.savefig(OUT / f'qualitative_{a}.png', dpi=130); plt.close(fig)
+        chosen[a] = [(int(k), float(gain[k])) for k in picks]
+    return chosen
 
 
 def training_curves(plt, s):
